@@ -1,42 +1,24 @@
 /**
- * Decks of KeyForge Content Script
- * Monitors for user login state and extracts authentication token
- * Sends auth token to background script when user is logged in
+ * Decks of KeyForge: send the sign-in token of the page to the service
+ * worker when the user is signed in. The token stays in the extension.
  */
+import { normalize } from "./settings.ts";
 
-/**
- * Check if DoK sync is enabled and monitor for login state
- */
-chrome.storage.sync.get('syncDok', (result: { syncDok?: boolean }) => {
-  console.debug(`KFA: CDoK: Monitoring for user login state`)
-  if (result.syncDok) {
-    /**
-     * Observer for detecting user login state
-     * Looks for the "MY DOK" profile link to confirm login
-     */
-    const dokObserver = new MutationObserver((mutations: MutationRecord[]) => {
-      for (const mutation of mutations) {
-        if (mutation.type === 'childList') {
-          if (document.querySelector('a[href="/my-dok/my-profile"]')) {
-            console.debug(`KFA: CDoK: User is logged in`)
-            const auth = window.localStorage.getItem('AUTH')
-            if (auth !== null) {
-              chrome.runtime
-                .sendMessage({
-                  type: 'AUTH',
-                  auth: { authDok: auth },
-                })
-                .catch((error: Error) => {
-                  console.warn(`KFA: CDoK: Error sending message: ${error}`)
-                })
-              dokObserver.disconnect()
-              break
-            }
-          }
-        }
-      }
-    })
-
-    dokObserver.observe(document.body, { childList: true, subtree: true })
+const run = async (): Promise<void> => {
+  const s = normalize((await chrome.storage.local.get("settings"))["settings"]);
+  if (!s.targets.dok && !s.notes.sync) {
+    return;
   }
-})
+  let last = "";
+  const check = (): void => {
+    const token = window.localStorage.getItem("AUTH");
+    if (token !== null && token !== "" && token !== last) {
+      last = token;
+      chrome.runtime.sendMessage({ type: "AUTH_DOK", token }).catch(() => {});
+    }
+  };
+  check();
+  setInterval(check, 5_000);
+};
+
+void run();

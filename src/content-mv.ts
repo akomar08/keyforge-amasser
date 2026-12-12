@@ -1,194 +1,152 @@
 /**
- * Master Vault Content Script
- * Monitors for deck scanning activities and triggers automatic sync when enabled
- * Observes DOM changes to detect successful deck imports
- *
- * If enabled, adds DoK links to deck details and deck list rows
+ * Master Vault: start a sync on a page load and on a deck scan (if the
+ * automatic sync is on), and add links to DoK and keyforge.cards on the
+ * deck pages and the deck list rows.
  */
+import { normalize } from "./settings.ts";
 
-/**
- * Check if automatic sync is enabled and set up deck scan monitoring
- */
-chrome.storage.sync.get('syncAuto', (result: { syncAuto?: boolean }) => {
-  if (result.syncAuto) {
-    console.debug(`KFA: CMV: Automatic sync enabled`)
-    chrome.runtime
-      .sendMessage({
-        type: 'SYNC_START',
-      })
-      .catch((error: Error) => {
-        console.warn(`KFA: CMV: Error sending initial sync message: ${error}`)
-      })
-
-    // Track the last processed scan to prevent duplicates
-    let lastProcessedScan: string | null = null
-    let scanTimeout: NodeJS.Timeout | null = null
-
-    /**
-     * Observer for detecting deck scan completions
-     * Monitors DOM changes for successful deck import modals
-     */
-    const mvObserver = new MutationObserver((mutations: MutationRecord[]) => {
-      for (const mutation of mutations) {
-        if (mutation.type === 'childList') {
-          const modalElement = document.querySelector<HTMLDivElement>(
-            '.add-deck-modal__header-image.add-deck-modal__header-image--success',
-          )
-
-          if (modalElement) {
-            // Get a unique identifier for this scan (deck name or timestamp)
-            const deckNameElement = document.querySelector(
-              '.add-deck-modal__status',
-            )
-            const currentScan =
-              deckNameElement?.textContent || Date.now().toString()
-
-            // Clear any existing timeout
-            if (scanTimeout) {
-              clearTimeout(scanTimeout)
-            }
-
-            // Debounce: only process if we haven't seen this scan recently
-            scanTimeout = setTimeout(() => {
-              console.debug(
-                `KFA: CMV: last scan: ${lastProcessedScan}, current scan: ${currentScan}`,
-              )
-              if (lastProcessedScan !== currentScan) {
-                console.debug(`KFA: CMV: Deck scanned`)
-                lastProcessedScan = currentScan
-
-                chrome.runtime
-                  .sendMessage({ type: 'SYNC_START' })
-                  .then(() => {
-                    console.debug(`KFA: CMV: Sync started`)
-                  })
-                  .catch(error => {
-                    console.warn(`KFA: CMV: Error starting sync: ${error}`)
-                  })
-              }
-            }, 500) // Wait 500ms for DOM to stabilize
-          }
-        }
-      }
-    })
-    mvObserver.observe(document.body, { childList: true, subtree: true })
-  }
-})
-
-/**
- * Add DoK links to decks in the MV
- */
-chrome.storage.sync.get('linkDok', (result: { linkDok?: boolean }) => {
-  if (result.linkDok) {
-    handleDeckDetails()
-    handleDeckTable()
-  }
-})
-
-/**
- * Handle deck details view updates
- */
-const handleDeckDetails = () => {
-  const deckDetailsObserver = new MutationObserver(() => {
-    const dokBadge = document.querySelector('.dok-badge-link')
-    if (dokBadge) {
-      return
-    }
-
-    const deckDetails = document.querySelector('.deck-details__action-btns')
-    if (deckDetails) {
-      const deckId = window.location.pathname.match(
-        /\/deck-details\/([a-zA-Z0-9-]+)$/,
-      )
-      if (!deckId) {
-        return
-      }
-      const dokLink = document.createElement('a')
-      dokLink.href = `https://decksofkeyforge.com/decks/${deckId[1]}`
-      dokLink.target = '_blank'
-      dokLink.rel = 'noopener noreferrer'
-      dokLink.className = 'deck-details__toggle-btn dok-badge-link'
-      dokLink.style.display = 'flex'
-      dokLink.style.flexDirection = 'row'
-      dokLink.style.justifyContent = 'center'
-
-      const dokImg = document.createElement('img')
-      dokImg.src = chrome.runtime.getURL('../icons/dok.png')
-      dokImg.alt = 'Open in Decks of KeyForge'
-      dokImg.style.height = '100%'
-      dokImg.className = 'icon-checkbox__icon'
-
-      const dokText = document.createElement('span')
-      dokText.textContent = 'Decks of Keyforge'
-      dokText.className = 'icon-checkbox__label'
-
-      dokLink.appendChild(dokImg)
-      dokLink.appendChild(dokText)
-      deckDetails.appendChild(dokLink)
-    }
-  })
-
-  deckDetailsObserver.observe(document.body, {
-    childList: true,
-    subtree: true,
-  })
+interface LinkSite {
+  cls: string;
+  title: string;
+  label: string;
+  icon: string;
+  url: (id: string) => string;
 }
 
-/**
- * Handle deck table updates
- */
-const handleDeckTable = () => {
-  const observer = new MutationObserver(() => {
-    const rows = document.querySelectorAll('.deck-list__data-row')
-    rows.forEach(row => {
-      const nameCell = row.querySelector('.deck-list__deck-name a')
-      if (!nameCell) return
+const linkSites: Record<"dok" | "kfc", LinkSite> = {
+  dok: {
+    cls: "dok-badge-link",
+    title: "Open in Decks of KeyForge",
+    label: "Decks of KeyForge",
+    icon: "icons/dok.png",
+    url: (id) => `https://decksofkeyforge.com/decks/${id}`,
+  },
+  kfc: {
+    cls: "kfc-badge-link",
+    title: "Open in keyforge.cards",
+    label: "keyforge.cards",
+    icon: "icons/kfc.svg",
+    url: (id) => `https://decks.keyforge.cards/d/${id}`,
+  },
+};
 
-      const href = nameCell.getAttribute('href')
-      const match = href?.match(/\/deck-details\/([a-zA-Z0-9-]+)/)
-      if (!match) return
-      const deckId = match[1]
+const deckIdOf = (href: string | null): string | null =>
+  href?.match(/\/deck-details\/([a-zA-Z0-9-]+)/)?.[1] ?? null;
 
-      // Update existing badge
-      const dokBadge = row.querySelector('.dok-badge-link')
-      if (dokBadge instanceof HTMLAnchorElement) {
-        const href = `https://decksofkeyforge.com/decks/${deckId}`
-        if (dokBadge.href === href) {
-          return
-        }
-        dokBadge.remove()
+const icon = (site: LinkSite): HTMLImageElement => {
+  const img = document.createElement("img");
+  img.src = chrome.runtime.getURL(site.icon);
+  img.alt = "";
+  img.className = "icon-checkbox__icon";
+  img.style.height = "100%";
+  img.style.verticalAlign = "middle";
+  return img;
+};
+
+/** DetailsLink adds the link button of a site to the deck page. */
+const detailsLink = (site: LinkSite): void => {
+  const id = deckIdOf(window.location.pathname);
+  const box = document.querySelector(".deck-details__action-btns");
+  if (id === null || box === null) {
+    return;
+  }
+  const old = box.querySelector<HTMLAnchorElement>(`.${site.cls}`);
+  if (old !== null) {
+    if (old.href === site.url(id)) {
+      return;
+    }
+    old.remove();
+  }
+  const a = document.createElement("a");
+  a.href = site.url(id);
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  a.className = `deck-details__toggle-btn ${site.cls}`;
+  a.style.display = "flex";
+  a.style.flexDirection = "row";
+  a.style.justifyContent = "center";
+  a.title = site.title;
+  const text = document.createElement("span");
+  text.textContent = site.label;
+  text.className = "icon-checkbox__label";
+  a.append(icon(site), text);
+  box.append(a);
+};
+
+/** RowLinks adds the link badge of a site to each deck list row. */
+const rowLinks = (site: LinkSite): void => {
+  for (const row of document.querySelectorAll(".deck-list__data-row")) {
+    const id = deckIdOf(row.querySelector(".deck-list__deck-name a")?.getAttribute("href") ?? null);
+    const houses = row.querySelector(".deck-list__houses-list");
+    if (id === null || houses === null) {
+      continue;
+    }
+    const old = row.querySelector<HTMLAnchorElement>(`.${site.cls}`);
+    if (old !== null) {
+      if (old.href === site.url(id)) {
+        continue;
       }
+      old.remove();
+    }
+    const a = document.createElement("a");
+    a.className = `${site.cls} deck-list__house`;
+    a.href = site.url(id);
+    a.rel = "noopener noreferrer";
+    a.target = "_blank";
+    a.title = site.title;
+    a.style.justifyContent = "center";
+    a.style.verticalAlign = "middle";
+    houses.append(a);
+    a.append(icon(site));
+  }
+};
 
-      // Create badge for row
-      const dokLink = document.createElement('a')
-      dokLink.className = 'dok-badge-link deck-list__house'
-      dokLink.href = `https://decksofkeyforge.com/decks/${deckId}`
-      dokLink.rel = 'noopener noreferrer'
-      dokLink.style.justifyContent = 'center'
-      dokLink.style.verticalAlign = 'middle'
-      dokLink.target = '_blank'
-      dokLink.title = 'Open in Decks of KeyForge'
-
-      const dokImg = document.createElement('img')
-      dokImg.alt = 'DoK'
-      dokImg.className = 'icon-checkbox__icon'
-      dokImg.src = chrome.runtime.getURL('../icons/dok.png')
-      dokImg.style.aspectRatio = '386 / 512'
-      dokImg.style.height = '100%'
-      dokImg.style.verticalAlign = 'middle'
-      dokLink.appendChild(dokImg)
-
-      const housesCell = row.querySelector('.deck-list__houses-list')
-      if (housesCell) {
-        housesCell.appendChild(dokLink)
+/** WatchScans starts a sync when the scan dialog shows a new added deck. */
+const watchScans = (): void => {
+  let last: string | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  new MutationObserver(() => {
+    if (document.querySelector(".add-deck-modal__header-image--success") === null) {
+      return;
+    }
+    const scan = document.querySelector(".add-deck-modal__status")?.textContent ?? "";
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+    timer = setTimeout(() => {
+      if (scan !== last) {
+        last = scan;
+        chrome.runtime.sendMessage({ type: "SYNC_START", reason: "scan" }).catch(() => {});
       }
-    })
-  })
+    }, 500);
+  }).observe(document.body, { childList: true, subtree: true });
+};
 
-  observer.observe(document.body, {
+const run = async (): Promise<void> => {
+  const s = normalize((await chrome.storage.local.get("settings"))["settings"]);
+  if (s.auto) {
+    chrome.runtime.sendMessage({ type: "SYNC_START", reason: "mv-page" }).catch(() => {});
+    watchScans();
+  }
+  const sites = [s.links.dok ? linkSites.dok : null, s.links.kfc ? linkSites.kfc : null].filter(
+    (x): x is LinkSite => x !== null,
+  );
+  if (sites.length === 0) {
+    return;
+  }
+  const update = (): void => {
+    for (const site of sites) {
+      detailsLink(site);
+      rowLinks(site);
+    }
+  };
+  update();
+  new MutationObserver(update).observe(document.body, {
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['href'],
-  })
-}
+    attributeFilter: ["href"],
+  });
+};
+
+void run();

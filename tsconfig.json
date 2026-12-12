@@ -1,24 +1,21 @@
 {
   "compilerOptions": {
-    "allowJs": true,
-    "checkJs": true,
-    "esModuleInterop": true,
-    "forceConsistentCasingInFileNames": true,
-    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "target": "es2023",
     "module": "esnext",
-    "moduleResolution": "bundler",
-    "outDir": "./dist",
-    "skipLibCheck": true,
-    "strict": false,
-    "target": "ES2020",
-    "typeRoots": ["./node_modules/@types", "./types"],
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "types": ["chrome", "node"],
-    "noEmit": false,
-    "declaration": false,
-    "removeComments": false,
-    "preserveConstEnums": true,
-    "sourceMap": true
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "erasableSyntaxOnly": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUncheckedIndexedAccess": true
   },
-  "include": ["types.d.ts", "src/**/*"],
-  "exclude": ["node_modules", "dist"]
+  "include": ["src", "test", "scripts", "vite.config.ts"]
 }

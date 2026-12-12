@@ -1,0 +1,419 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import { defaults } from "../src/settings.ts";
+import { legacy } from "../src/store.ts";
+import type { Account, Settings } from "../src/types.ts";
+import { deckIds, mvDecks, rig } from "./fakes.ts";
+
+const mvUser = (r: ReturnType<typeof rig>, id = "u1", username = "amy"): void => {
+  r.mvToken.value = `tok-${id}`;
+  r.net.on("GET", "https://www.keyforgegame.com/api/users/self/", () => ({
+    json: { data: { id, username } },
+  }));
+  r.net.on("GET", /\/api\/decks\/transfers/, () => ({ json: { data: [] } }));
+};
+
+const account = (p: Partial<Account> & Pick<Account, "site" | "id">): Account => ({
+  username: p.id,
+  token: `tok-${p.id}`,
+  signedOut: false,
+  seen: 0,
+  ...p,
+});
+
+const withSettings = async (r: ReturnType<typeof rig>, f: (s: Settings) => void): Promise<void> => {
+  const s = defaults();
+  s.targets.dok = false;
+  f(s);
+  await r.store.setSettings(s);
+};
+
+const run = async (r: ReturnType<typeof rig>): Promise<void> => {
+  expect(r.engine.start("button")).toBe(true);
+  await r.engine.wait();
+};
+
+describe("Master Vault", () => {
+  it("reads all pages for a new account", async () => {
+    const r = rig();
+    mvUser(r);
+    const ids = deckIds(60);
+    mvDecks(r.net, "u1", () => ids);
+    await withSettings(r, () => {});
+    await run(r);
+    expect((await r.store.mvDecks("u1")).length).toBe(60);
+    expect(r.net.count("GET", /\/decks\/\?page=/)).toBe(3);
+    const s = await r.store.status();
+    expect(s.state).toBe("idle");
+    expect(s.error).toBe("");
+    expect(s.decks).toBe(60);
+  });
+
+  it("stops at the first page with no new deck", async () => {
+    const r = rig();
+    mvUser(r);
+    let ids = deckIds(100);
+    mvDecks(r.net, "u1", () => ids);
+    await withSettings(r, () => {});
+    await run(r);
+    ids = ["new1", "new2", ...ids];
+    r.net.calls = [];
+    await run(r);
+    expect(r.net.count("GET", /\/decks\/\?page=/)).toBe(2);
+    expect(await r.store.mvDecks("u1")).toContain("new2");
+  });
+
+  it("does not stop when the local count is high but new decks came", async () => {
+    const r = rig();
+    mvUser(r);
+    let ids = deckIds(30);
+    mvDecks(r.net, "u1", () => ids);
+    await withSettings(r, () => {});
+    await run(r);
+    // Ten decks left and five came: the old code stopped on the count.
+    ids = ["n1", "n2", "n3", "n4", "n5", ...ids.slice(10)];
+    await run(r);
+    expect(await r.store.mvDecks("u1")).toContain("n5");
+  });
+
+  it("throws on a page error instead of a count of 0", async () => {
+    const r = rig();
+    r.mvToken.value = "tok";
+    r.net.on("GET", "https://www.keyforgegame.com/api/users/self/", () => ({
+      json: { data: { id: "u1", username: "amy" } },
+    }));
+    r.net.on("GET", /\/decks\/\?page=/, () => ({ status: 500 }));
+    await withSettings(r, () => {});
+    await run(r);
+    expect((await r.store.status()).error).toContain("HTTP 500");
+  });
+
+  it("adopts the decks of Amasser 1", async () => {
+    const r = rig();
+    await r.kv.set({ "zmv.a": true, "zmv.b": true, "zdok.a": true, authDok: "x" });
+    await r.store.migrate({ syncDok: false });
+    mvUser(r);
+    mvDecks(r.net, "u1", () => ["c", "b", "a"]);
+    await run(r);
+    expect((await r.store.mvDecks("u1")).sort()).toEqual(["a", "b", "c"]);
+    expect(await r.store.mvDecks(legacy)).toEqual([]);
+  });
+
+  it("records the decks of a finished transfer away as gone", async () => {
+    const r = rig();
+    r.mvToken.value = "tok";
+    r.net.on("GET", "https://www.keyforgegame.com/api/users/self/", () => ({
+      json: { data: { id: "u1", username: "amy" } },
+    }));
+    let ids = ["a", "b", "c"];
+    mvDecks(r.net, "u1", () => ids);
+    let transfers: unknown[] = [];
+    r.net.on("GET", /\/api\/decks\/transfers/, () => ({ json: { data: transfers } }));
+    await withSettings(r, () => {});
+    await run(r);
+    transfers = [
+      {
+        id: 1,
+        status: "accepted",
+        date: "2026-12-12T10:00:00Z",
+        deck: { id: "b" },
+        from_user: { username: "amy" },
+        to_user: { username: "bob" },
+      },
+      {
+        id: 2,
+        status: "pending",
+        date: "2026-12-12T11:00:00Z",
+        deck: { id: "c" },
+        from_user: { username: "amy" },
+        to_user: { username: "bob" },
+      },
+    ];
+    ids = ["a", "c"];
+    // The baseline of the first check is the empty list, so set one.
+    await r.store.setMeta("transfer.u1", "2026-12-01T00:00:00Z");
+    await run(r);
+    expect(await r.store.gone("u1")).toEqual(["b"]);
+    expect((await r.store.mvDecks("u1")).sort()).toEqual(["a", "c"]);
+  });
+});
+
+describe("the sync", () => {
+  it("runs one sync at a time", async () => {
+    const r = rig();
+    mvUser(r);
+    mvDecks(r.net, "u1", () => deckIds(3));
+    await withSettings(r, () => {});
+    expect(r.engine.start("button")).toBe(true);
+    expect(r.engine.start("alarm")).toBe(false);
+    await r.engine.wait();
+    expect(r.engine.start("alarm")).toBe(true);
+    await r.engine.wait();
+  });
+
+  it("cancels", async () => {
+    const r = rig();
+    mvUser(r);
+    mvDecks(r.net, "u1", () => deckIds(100));
+    await withSettings(r, () => {});
+    r.engine.start("button");
+    r.engine.cancel();
+    await r.engine.wait();
+    expect((await r.store.status()).error).toBe("Cancelled");
+    expect((await r.store.status()).state).toBe("idle");
+  });
+
+  it("signs out an account that answers 401 and goes on with the others", async () => {
+    const r = rig();
+    await withSettings(r, (s) => {
+      s.targets.dok = true;
+      s.targets.kfc = true;
+    });
+    await r.store.putAccount(account({ site: "mv", id: "u1", token: "good" }));
+    await r.store.addMvDecks("u1", ["a"]);
+    await r.store.putAccount(account({ site: "dok", id: "amy" }));
+    await r.store.putAccount(account({ site: "kfc", id: "k1", token: "refresh" }));
+    mvDecks(r.net, "u1", () => ["a"]);
+    r.net.on("GET", /\/api\/decks\/transfers/, () => ({ json: { data: [] } }));
+    r.net.on("GET", "https://decksofkeyforge.com/api/users/secured/your-user", () => ({
+      status: 401,
+    }));
+    r.net.on("POST", "https://login.keyforge.cards/api/extension/access", () => ({
+      json: { token: "acc", expiresIn: 900, user: { id: "k1", name: "Amy" } },
+    }));
+    r.net.on("GET", "https://decks.keyforge.cards/api/amasser/settings", () => ({
+      json: { settings: null },
+    }));
+    r.net.on("PUT", "https://decks.keyforge.cards/api/amasser/settings", () => ({ json: {} }));
+    r.net.on("POST", "https://decks.keyforge.cards/api/amasser/mine", () => ({ json: {} }));
+    await run(r);
+    expect((await r.store.accounts("dok"))[0]?.signedOut).toBe(true);
+    expect(await r.store.done("kfc", "k1")).toEqual({ a: "ok" });
+    expect((await r.store.status()).error).toContain("sign in again");
+    const mine = r.net.calls.find((c) => c.url.endsWith("/api/amasser/mine"));
+    expect(mine?.auth).toBe("Bearer acc");
+  });
+});
+
+describe("targets", () => {
+  const base = async (
+    r: ReturnType<typeof rig>,
+    f: (s: Settings) => void,
+    ids = ["a", "b", "c"],
+  ) => {
+    await withSettings(r, f);
+    await r.store.putAccount(account({ site: "mv", id: "u1" }));
+    mvDecks(r.net, "u1", () => ids);
+    r.net.on("GET", /\/api\/decks\/transfers/, () => ({ json: { data: [] } }));
+  };
+
+  it("imports the new decks to DoK, retries the rate limit and keeps known errors", async () => {
+    const r = rig();
+    await base(r, (s) => (s.targets.dok = true));
+    await r.store.putAccount(account({ site: "dok", id: "amy" }));
+    r.net.on("GET", "https://decksofkeyforge.com/api/users/secured/your-user", () => ({
+      json: { username: "amy" },
+    }));
+    r.net.on("POST", "https://decksofkeyforge.com/api/decks/filter", () => ({
+      json: { decks: [{ keyforgeId: "a", id: 11 }] },
+    }));
+    let limited = false;
+    r.net.on("POST", /\/api\/decks\/b\/import-and-add/, () => {
+      if (!limited) {
+        limited = true;
+        return {
+          status: 417,
+          json: {
+            message: "DoK limits requests to Master Vault. Please be patient and try again.",
+          },
+        };
+      }
+      return { json: {} };
+    });
+    r.net.on("POST", /\/api\/decks\/c\/import-and-add/, () => ({
+      status: 417,
+      json: { message: "No deck found with Master Vault Deck Id: c" },
+    }));
+    await run(r);
+    expect(await r.store.done("dok", "amy")).toEqual({ a: "ok", b: "ok", c: "not found" });
+    expect(r.net.count("POST", /import-and-add/)).toBe(3);
+  });
+
+  it("removes a gone deck from DoK only with the remove setting", async () => {
+    for (const remove of [false, true]) {
+      const r = rig();
+      await base(r, (s) => {
+        s.targets.dok = true;
+        s.remove.dok = remove;
+      });
+      await r.store.addGone("u1", ["z"]);
+      await r.store.putAccount(account({ site: "dok", id: "amy" }));
+      r.net.on("GET", "https://decksofkeyforge.com/api/users/secured/your-user", () => ({
+        json: { username: "amy" },
+      }));
+      r.net.on("POST", "https://decksofkeyforge.com/api/decks/filter", () => ({
+        json: { decks: ["a", "b", "c", "z"].map((k, i) => ({ keyforgeId: k, id: i + 1 })) },
+      }));
+      r.net.on("POST", "https://decksofkeyforge.com/api/userdeck/secured/4/unowned", () => ({
+        json: {},
+      }));
+      await run(r);
+      expect(r.net.count("POST", /unowned/)).toBe(remove ? 1 : 0);
+      expect((await r.store.done("dok", "amy"))["z"]).toBe(remove ? undefined : "ok");
+    }
+  });
+
+  it("imports to TCO with the pace and resets the backoff", async () => {
+    const r = rig();
+    const b = "0a1b2c3d-0000-4000-8000-000000000001";
+    await base(r, (s) => (s.targets.tco = true), ["a", b, "c"]);
+    await r.store.putAccount(account({ site: "tco", id: "t1", token: '"refresh"' }));
+    r.net.on("POST", "https://thecrucible.online/api/account/token", (c) => {
+      expect(c.body).toEqual({ token: "refresh" });
+      return { json: { token: "acc", user: { id: "t1", username: "amy" } } };
+    });
+    r.net.on("GET", /thecrucible.online\/api\/decks\?/, () => ({
+      json: { decks: [{ uuid: "a", id: 5 }] },
+    }));
+    let first = true;
+    r.net.on("POST", "https://thecrucible.online/api/decks/", (c) => {
+      const id = (c.body as { uuid: string }).uuid;
+      if (id === b && first) {
+        first = false;
+        return {
+          json: { success: false, message: "Invalid response from Api. Please try again later." },
+        };
+      }
+      return { json: { success: true, deck: { id: 9 } } };
+    });
+    await run(r);
+    expect(await r.store.done("tco", "t1")).toEqual({ a: "ok", c: "ok" });
+    expect(await r.store.meta("tco.backoff.t1")).toBe(1);
+    await run(r);
+    expect((await r.store.done("tco", "t1"))[b]).toBe("ok");
+  });
+
+  it("follows the mapping of Master Vault accounts to a target account", async () => {
+    const r = rig();
+    await base(r, (s) => {
+      s.targets.kfc = true;
+      s.mapping["kfc:k1"] = ["u2"];
+    });
+    await r.store.putAccount(account({ site: "mv", id: "u2" }));
+    mvDecks(r.net, "u2", () => ["x"]);
+    await r.store.putAccount(account({ site: "kfc", id: "k1" }));
+    r.net.on("POST", "https://login.keyforge.cards/api/extension/access", () => ({
+      json: { token: "acc", user: { id: "k1" } },
+    }));
+    r.net.on("GET", "https://decks.keyforge.cards/api/amasser/settings", () => ({
+      json: { settings: null },
+    }));
+    r.net.on("PUT", "https://decks.keyforge.cards/api/amasser/settings", () => ({ json: {} }));
+    r.net.on("POST", "https://decks.keyforge.cards/api/amasser/mine", () => ({ json: {} }));
+    await run(r);
+    expect(await r.store.done("kfc", "k1")).toEqual({ x: "ok" });
+  });
+});
+
+describe("settings on keyforge.cards", () => {
+  const kfc = async (r: ReturnType<typeof rig>, remote: Settings | null) => {
+    await r.store.putAccount(account({ site: "kfc", id: "k1" }));
+    r.net.on("POST", "https://login.keyforge.cards/api/extension/access", () => ({
+      json: { token: "acc", user: { id: "k1" } },
+    }));
+    r.net.on("GET", "https://decks.keyforge.cards/api/amasser/settings", () => ({
+      json: { settings: remote },
+    }));
+    r.net.on("PUT", "https://decks.keyforge.cards/api/amasser/settings", () => ({ json: {} }));
+  };
+
+  it("takes the newer settings from the account", async () => {
+    const r = rig();
+    const local = defaults();
+    local.updatedAt = 10;
+    await r.store.setSettings(local);
+    const remote = defaults();
+    remote.auto = true;
+    remote.updatedAt = 20;
+    await kfc(r, remote);
+    await r.engine.settingsSync();
+    expect((await r.store.settings()).auto).toBe(true);
+    expect(r.net.count("PUT", /settings/)).toBe(0);
+  });
+
+  it("sends the newer local settings", async () => {
+    const r = rig();
+    const local = defaults();
+    local.updatedAt = 30;
+    await r.store.setSettings(local);
+    const remote = defaults();
+    remote.updatedAt = 20;
+    await kfc(r, remote);
+    await r.engine.settingsSync();
+    expect(r.net.count("PUT", /settings/)).toBe(1);
+  });
+});
+
+describe("notes", () => {
+  it("merges DoK and keyforge.cards notes and tags", async () => {
+    const r = rig();
+    await withSettings(r, (s) => {
+      s.notes.sync = true;
+      s.notes.winner = "kfc";
+    });
+    await r.store.putAccount(account({ site: "dok", id: "amy" }));
+    await r.store.putAccount(account({ site: "kfc", id: "k1" }));
+    await r.store.addSiteIds("dok", "amy", { a: "1", b: "2", c: "3" });
+    await r.store.setMeta("notes.amy.k1", { a: { note: "old", tags: ["x"] } });
+    r.net.on("POST", "https://login.keyforge.cards/api/extension/access", () => ({
+      json: { token: "acc", user: { id: "k1" } },
+    }));
+    r.net.on("GET", "https://decks.keyforge.cards/api/amasser/settings", () => ({
+      json: { settings: null },
+    }));
+    r.net.on("PUT", "https://decks.keyforge.cards/api/amasser/settings", () => ({ json: {} }));
+    r.net.on("GET", "https://decksofkeyforge.com/api/userdeck/secured/notes", () => ({
+      json: [
+        { deckId: 1, notes: "new on dok" },
+        { deckId: 2, notes: "dok b" },
+      ],
+    }));
+    r.net.on("GET", "https://decksofkeyforge.com/api/tags/secured/my-tags", () => ({
+      json: [{ id: 7, name: "X", archived: false }],
+    }));
+    r.net.on("GET", "https://decksofkeyforge.com/api/tags/secured/my-deck-tags", () => ({
+      json: [],
+    }));
+    r.net.on("GET", "https://decks.keyforge.cards/api/amasser/notes", () => ({
+      json: {
+        decks: [
+          { id: "a", note: "old", tags: ["x", "y"] },
+          { id: "c", note: "kfc c", tags: [] },
+        ],
+      },
+    }));
+    r.net.on("POST", /decksofkeyforge.com\/api\/userdeck\/secured\/\d+\/notes/, () => ({
+      json: {},
+    }));
+    r.net.on("POST", "https://decksofkeyforge.com/api/tags/secured", () => ({ json: { id: 8 } }));
+    r.net.on("POST", /\/api\/tags\/secured\/tag\//, () => ({ json: {} }));
+    r.net.on("POST", "https://decks.keyforge.cards/api/amasser/notes", () => ({ json: {} }));
+    await run(r);
+    const pushed = r.net.calls.find(
+      (c) => c.url.endsWith("/api/amasser/notes") && c.method === "POST",
+    );
+    // a: DoK changed the note, DoK removed tag x, kfc added y.
+    // b: only DoK has it. c: only kfc has it.
+    expect(pushed?.body).toEqual({
+      decks: [
+        { id: "a", note: "new on dok", tags: ["y"] },
+        { id: "b", note: "dok b", tags: [] },
+      ],
+    });
+    const dokNotes = r.net.calls.filter((c) => /userdeck\/secured\/\d+\/notes/.test(c.url));
+    expect(dokNotes.map((c) => [c.url.split("/").at(-2), c.body])).toEqual([
+      ["3", { notes: "kfc c" }],
+    ]);
+    expect(r.net.count("POST", "https://decksofkeyforge.com/api/tags/secured")).toBe(1);
+  });
+});

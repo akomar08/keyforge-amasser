@@ -1,177 +1,243 @@
-import { handleSyncDok } from './bg-dok.js'
-import { handleSyncMv } from './bg-mv.js'
-import { handleSyncTco } from './bg-tco.js'
-import { conf } from './conf.js'
-import { browser } from './lib-browser.js'
-import { storage } from './lib-storage.js'
-import { timer } from './lib-timer.js'
+import { type Fetch, sleep } from "./http.ts";
+import { normalize } from "./settings.ts";
+import { Dok } from "./sites/dok.ts";
+import { amasserBase, Kfc } from "./sites/kfc.ts";
+import { Mv, mvBase } from "./sites/mv.ts";
+import { Tco } from "./sites/tco.ts";
+import { type KV, Store } from "./store.ts";
+import { Engine, pace } from "./sync.ts";
+import { type Request, type State, type SyncReason, view } from "./types.ts";
 
-/**
- * Enable debugging commands in development builds
- */
-const manifest = chrome.runtime.getManifest()
-if (manifest.commands && typeof manifest.commands === 'object') {
-  console.debug('KFA: BG: Enable debug commands')
-  chrome.commands.onCommand.addListener((shortcut: string) => {
-    if (shortcut.includes('+I')) {
-      console.debug(`KFA: BG: Reloading extension`)
-      browser.reload()
+const icons = [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330].map(
+  (d) => `icons/amasser-128-${d}.png`,
+);
+let spin: ReturnType<typeof setInterval> | null = null;
+
+/** SpinIcon turns the toolbar icon while a sync runs. */
+const spinIcon = (on: boolean): void => {
+  if (on && spin === null) {
+    let i = 0;
+    spin = setInterval(() => {
+      i = (i + 1) % icons.length;
+      void chrome.action.setIcon({ path: icons[i] ?? "icons/amasser-128.png" });
+    }, 500);
+  } else if (!on && spin !== null) {
+    clearInterval(spin);
+    spin = null;
+    void chrome.action.setIcon({ path: "icons/amasser-128-0.png" });
+  }
+};
+
+const store = new Store(chrome.storage.local as unknown as KV);
+const f: Fetch = (url, init) => fetch(url, init);
+const kfc = new Kfc(f);
+const dok = new Dok(f);
+const tco = new Tco(f);
+
+const engine = new Engine({
+  store,
+  mv: new Mv(f),
+  dok,
+  tco,
+  kfc,
+  mvToken: async () => {
+    try {
+      return (await chrome.cookies.get({ url: mvBase, name: "auth" }))?.value ?? null;
+    } catch {
+      return null;
     }
-    if (shortcut.includes('+J')) {
-      console.debug(`KFA: BG: Starting demo mode`)
-      browser.sendMessage({ type: 'DECK_COUNT', decks: 1234 })
+  },
+  now: Date.now,
+  sleep,
+  log: (msg) => console.debug(`KFA: ${msg}`),
+  notify: (status) => {
+    chrome.runtime.sendMessage({ type: "STATUS", status }).catch(() => {});
+    spinIcon(status.state === "running");
+  },
+});
+
+/** The Master Vault page load starts at most one sync in this time. */
+const autoEveryMs = 30 * 60_000;
+
+const updateAlarm = async (): Promise<void> => {
+  if ((await store.settings()).auto) {
+    await chrome.alarms.create("DAILY_SYNC", { periodInMinutes: 24 * 60 });
+  } else {
+    await chrome.alarms.clear("DAILY_SYNC");
+  }
+};
+
+const authDok = async (token: string): Promise<void> => {
+  const u = await dok.whoami(token);
+  await store.putAccount({
+    site: "dok",
+    id: u.id,
+    username: u.username,
+    token,
+    signedOut: false,
+    seen: Date.now(),
+  });
+  await store.adoptLegacy("dok", u.id);
+};
+
+const authTco = async (token: string): Promise<void> => {
+  const u = await tco.access(token);
+  await store.putAccount({
+    site: "tco",
+    id: u.id,
+    username: u.username,
+    token,
+    signedOut: false,
+    seen: Date.now(),
+  });
+  await store.adoptLegacy("tco", u.id);
+};
+
+/**
+ * Init moves the storage of Amasser 1, and ends a running status that a
+ * stopped service worker left.
+ */
+const init = async (): Promise<void> => {
+  const tokens = await store.migrate(await chrome.storage.sync.get(null));
+  if (tokens.dok !== undefined) {
+    await authDok(tokens.dok).catch(() => {});
+  }
+  if (tokens.tco !== undefined) {
+    await authTco(tokens.tco).catch(() => {});
+  }
+  const s = await store.status();
+  if (s.state === "running" && !engine.busy() && Date.now() - s.heartbeat > pace.stale) {
+    await store.setStatus({ state: "idle", stage: "", error: "The sync stopped. Start it again." });
+  }
+  await updateAlarm();
+};
+
+const ready = init();
+
+const state = async (): Promise<State> => ({
+  version: chrome.runtime.getManifest().version,
+  settings: await store.settings(),
+  accounts: (await store.accounts()).map(view),
+  status: await store.status(),
+});
+
+const start = async (reason: SyncReason): Promise<boolean> => {
+  const settings = await store.settings();
+  if ((reason === "scan" || reason === "mv-page") && !settings.auto) {
+    return false;
+  }
+  if (reason === "mv-page") {
+    const last = (await store.meta<number>("auto")) ?? 0;
+    if (Date.now() - last < autoEveryMs) {
+      return false;
     }
-  })
-}
-
-/**
- * Initialize extension settings on installation
- * Sets default values for sync preferences
- */
-chrome.runtime.onInstalled.addListener(async () => {
-  const settings: Settings = await chrome.storage.sync.get()
-
-  // Initialize default settings
-  chrome.storage.sync.set({
-    linkDok:
-      settings.linkDok !== undefined ? settings.linkDok : conf.defaults.linkDok,
-    syncAuto:
-      settings.syncAuto === undefined
-        ? conf.defaults.syncAuto
-        : settings.syncAuto,
-    syncDok:
-      settings.syncDok === undefined ? conf.defaults.syncDok : settings.syncDok,
-    syncTco:
-      settings.syncTco === undefined ? conf.defaults.syncTco : settings.syncTco,
-  })
-})
-
-/**
- * Handle messages from content scripts and popup
- * Routes different message types to appropriate handlers
- * @param {object} message - The message object from sender
- * @param {string} message.type - Type of message (AUTH, SYNC_START, etc.)
- * @param {AuthData} [message.auth] - Authentication data for AUTH messages
- * @returns {boolean} Whether the sender should expect an async response
- */
-chrome.runtime.onMessage.addListener((message: SyncMessage) => {
-  console.debug(`KFA: BG: Message received: ${message.type}`)
-
-  switch (message.type) {
-    case 'AUTH':
-      handleAuth(message.auth)
-      break
-
-    case 'SYNC_START':
-      handleSyncStart()
-      break
-
-    default:
-      console.warn(`KFA: BG: Unknown message type: ${message.type}`)
-      break
+    await store.setMeta("auto", Date.now());
   }
-  return false
-})
+  return engine.start(reason);
+};
 
-/**
- * Handles alarm events for scheduled operations
- * Currently supports DAILY_SYNC for automatic daily synchronization
- * @param alarm - The alarm that triggered
- * @param alarm.name - Name of the alarm (e.g., 'DAILY_SYNC')
- * @returns Promise that resolves when alarm handling is complete
- */
-const handleAlarms = async (alarm: chrome.alarms.Alarm) => {
-  switch (alarm.name) {
-    case 'DAILY_SYNC':
-      console.debug(`KFA: BG: Daily sync triggered`)
-      handleSyncStart()
-      browser.sendMessage({ type: 'SYNC_START' })
-      return
-
-    default:
-      console.warn(`KFA: BG: Unknown alarm: ${alarm.name}`)
-      return
-  }
-}
-chrome.alarms.onAlarm.addListener(handleAlarms)
-
-/**
- * Saves authentication data from content scripts to storage
- * Validates that auth contains either authDok or authTco properties
- * Sends RELOAD_USERS message to popup after successful save
- * @param auth - Authentication data object
- * @param auth.authDok - Decks of KeyForge authentication token
- * @param auth.authTco - The Crucible Online authentication data
- * @returns Promise that resolves when auth handling is complete
- */
-const handleAuth = async (auth: AuthData) => {
-  if (
-    !auth ||
-    (!auth.hasOwnProperty('authDok') && !auth.hasOwnProperty('authTco'))
-  ) {
-    console.warn(`KFA: BG: AUTH message is missing authDok or authTco token`)
-    return
-  }
-
-  storage.set(auth, () => {
-    console.debug(
-      `KFA: BG: Auth token ${Object.keys(auth)} saved to storage from content script`,
-    )
-    browser.sendMessage({ type: 'RELOAD_USERS' })
-  })
-}
-
-/**
- * Rotates the extension icon during sync operations
- * Provides visual feedback that synchronization is in progress
- * Monitors sync status and rotates through icon frames
- * Resets to default icon when sync completes
- * @returns Promise that resolves when icon rotation is complete
- */
-const handleIconRotation = async () => {
-  console.debug(`KFA: BG: Handling rotating icon`)
-  await timer.monitorSync(conf.iconRotations, true, browser.setIcon)
-  await chrome.action.setIcon({ path: conf.iconRotations[0] })
-}
-
-/**
- * Handles deck synchronization for enabled services
- * Runs sync processes in parallel for Master Vault and enabled optional services
- * Sends SYNC_COMPLETE message to popup when finished
- * Resets extension icon to default state after completion
- * @returns Promise that resolves when deck sync is complete
- */
-const handleSyncDecks = async () => {
-  console.debug(`KFA: BG: Handling deck sync`)
-  const settings = await storage.settings.get()
-  const syncPromises = [handleSyncMv()]
-  if (settings.syncDok) {
-    syncPromises.push(handleSyncDok())
-  }
-
-  if (settings.syncTco) {
-    syncPromises.push(handleSyncTco())
-  }
-
+const host = (url: string | undefined): string => {
   try {
-    await Promise.allSettled(syncPromises)
-    console.debug(`KFA: BG: Deck sync settled`)
-    browser.sendMessage({ type: 'SYNC_COMPLETE' })
-    await chrome.action.setIcon({ path: conf.iconRotations[0] })
-  } catch (error) {
-    console.warn(`KFA: BG: Error during deck sync: ${error}`)
+    return url === undefined ? "" : new URL(url).hostname;
+  } catch {
+    return "";
   }
-}
+};
 
 /**
- * Starts the synchronization process
- * Initiates deck sync, icon rotation, and alarm updates concurrently
- * Entry point for all sync operations triggered by user or scheduled events
- * @returns Promise that resolves when sync start is complete
+ * Allowed checks a request against its sender. The popup can send all of
+ * them. A content script can send only the requests of its site: the
+ * settings page on amasser.keyforge.cards, the sign-in of DoK and TCO, and
+ * the sync start of a Master Vault page.
  */
-const handleSyncStart = async () => {
-  console.debug(`KFA: BG: Sync starting`)
-  handleSyncDecks()
-  handleIconRotation()
-  timer.updateAlarms()
-}
+const allowed = (r: Request, sender: chrome.runtime.MessageSender): boolean => {
+  if (sender.id !== chrome.runtime.id) {
+    return false;
+  }
+  if (sender.tab === undefined) {
+    return true;
+  }
+  const h = host(sender.url);
+  switch (r.type) {
+    case "AUTH_DOK":
+      return h === "decksofkeyforge.com" || h === "www.decksofkeyforge.com";
+    case "AUTH_TCO":
+      return h === "thecrucible.online" || h.endsWith(".thecrucible.online");
+    case "SYNC_START":
+      return (
+        h === new URL(amasserBase).hostname ||
+        (h.endsWith("keyforgegame.com") && (r.reason === "scan" || r.reason === "mv-page"))
+      );
+    default:
+      return h === new URL(amasserBase).hostname;
+  }
+};
+
+const handle = async (r: Request): Promise<unknown> => {
+  await ready;
+  switch (r.type) {
+    case "GET_STATE":
+      return state();
+    case "SET_SETTINGS": {
+      await store.setSettings({ ...normalize(r.settings), updatedAt: Date.now() });
+      await updateAlarm();
+      if (!engine.busy()) {
+        await engine.settingsSync().catch(() => {});
+      }
+      return state();
+    }
+    case "SYNC_START":
+      return { started: await start(r.reason) };
+    case "SYNC_CANCEL":
+      engine.cancel();
+      return { cancelled: true };
+    case "REMOVE_ACCOUNT":
+      await store.removeAccount(r.site, r.id);
+      return state();
+    case "CONNECT_KFC": {
+      const u = await kfc.connect(r.token);
+      for (const a of await store.accounts("kfc")) {
+        if (a.id !== u.id) {
+          await store.removeAccount("kfc", a.id);
+        }
+      }
+      await store.putAccount({
+        site: "kfc",
+        id: u.id,
+        username: u.username || u.name,
+        token: r.token,
+        signedOut: false,
+        seen: Date.now(),
+      });
+      await engine.settingsSync().catch(() => {});
+      return state();
+    }
+    case "AUTH_DOK":
+      await authDok(r.token);
+      return { ok: true };
+    case "AUTH_TCO":
+      await authTco(r.token);
+      return { ok: true };
+  }
+};
+
+chrome.runtime.onMessage.addListener((r: Request, sender, respond) => {
+  if (!allowed(r, sender)) {
+    respond({ error: "not allowed" });
+    return false;
+  }
+  handle(r).then(respond, (e: unknown) =>
+    respond({ error: e instanceof Error ? e.message : String(e) }),
+  );
+  return true;
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === "DAILY_SYNC") {
+    void ready.then(() => engine.start("alarm"));
+  }
+});
+
+chrome.runtime.onInstalled.addListener(() => {
+  void ready;
+});

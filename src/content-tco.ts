@@ -1,56 +1,24 @@
 /**
- * The Crucible Online Content Script
- * Monitors localStorage for the refresh token written by the TCO client when
- * the user is logged in, then forwards it to the background script.
- *
- * The new TCO UI (heroui + tailwind) no longer renders an `a#nav-Profile`
- * element, so login state is detected by the presence of `refreshToken` in
- * localStorage instead of a DOM selector.
+ * The Crucible Online: send the refresh token that the TCO client keeps in
+ * localStorage to the service worker. The token stays in the extension.
  */
+import { normalize } from "./settings.ts";
 
-/**
- * Check if TCO sync is enabled and watch for the refresh token.
- */
-chrome.storage.sync.get("syncTco", (result: { syncTco?: boolean }) => {
-  if (!result.syncTco) {
+const run = async (): Promise<void> => {
+  const s = normalize((await chrome.storage.local.get("settings"))["settings"]);
+  if (!s.targets.tco) {
     return;
   }
-
-  let sent = false;
-
-  const sendAuth = (auth: string): boolean => {
-    if (sent) {
-      return true;
+  let last = "";
+  const check = (): void => {
+    const token = window.localStorage.getItem("refreshToken");
+    if (token !== null && token !== "" && token !== last) {
+      last = token;
+      chrome.runtime.sendMessage({ type: "AUTH_TCO", token }).catch(() => {});
     }
-    sent = true;
-    console.debug(`KFA: CTCO: User is logged in`);
-    chrome.runtime
-      .sendMessage({
-        type: "AUTH",
-        auth: { authTco: auth },
-      })
-      .catch((error: Error) => {
-        console.warn(`KFA: CTCO: Error sending message: ${error}`);
-      });
-    return true;
   };
+  check();
+  setInterval(check, 5_000);
+};
 
-  const tryReadToken = (): boolean => {
-    const auth = window.localStorage.getItem("refreshToken");
-    if (auth === null || auth === "") {
-      return false;
-    }
-    return sendAuth(auth);
-  };
-
-  if (tryReadToken()) {
-    return;
-  }
-
-  // Poll localStorage; storage events do not fire for same-document writes.
-  const intervalId = window.setInterval(() => {
-    if (tryReadToken()) {
-      window.clearInterval(intervalId);
-    }
-  }, 1000);
-});
+void run();

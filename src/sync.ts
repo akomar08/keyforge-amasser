@@ -1,0 +1,628 @@
+import { AuthError, HttpError } from "./http.ts";
+import { mergeNote, mergeTags } from "./merge.ts";
+import { sources } from "./settings.ts";
+import { type Dok } from "./sites/dok.ts";
+import { type Kfc } from "./sites/kfc.ts";
+import { type Mv, mvPageSize, type Transfer } from "./sites/mv.ts";
+import { type Tco } from "./sites/tco.ts";
+import { legacy, type Store } from "./store.ts";
+import {
+  type Account,
+  accountKey,
+  type Settings,
+  siteNames,
+  type Status,
+  type SyncReason,
+  type Target,
+  targets,
+} from "./types.ts";
+
+/** The pace of the calls to each site, in ms. */
+export interface Pace {
+  mvPage: number;
+  mvRetry: number;
+  dokRetry: number;
+  tco: number;
+  tcoMaxBackoff: number;
+  /** The most time between two heartbeats of a running sync. */
+  heartbeat: number;
+  /** A running status with an older heartbeat is a sync that died. */
+  stale: number;
+  /** The time between two DoK or TCO library reads. */
+  library: number;
+}
+
+export const pace: Pace = {
+  mvPage: 3_000,
+  mvRetry: 60_000,
+  dokRetry: 2_000,
+  tco: 300_000,
+  tcoMaxBackoff: 8,
+  heartbeat: 20_000,
+  stale: 120_000,
+  library: 7 * 24 * 3_600_000,
+};
+
+export interface Deps {
+  store: Store;
+  mv: Mv;
+  dok: Dok;
+  tco: Tco;
+  kfc: Kfc;
+  /** MvToken reads the token of the Master Vault sign-in of the browser. */
+  mvToken: () => Promise<string | null>;
+  now: () => number;
+  sleep: (ms: number, signal: AbortSignal) => Promise<void>;
+  log: (msg: string) => void;
+  /** Notify tells the popup and the settings page about a new status. */
+  notify: (s: Status) => void;
+}
+
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+const finished = (t: Transfer): boolean => !/pend|cancel|den|reject|expir/.test(t.status);
+
+const later = (a: string, b: string): boolean => {
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  return Number.isNaN(ta) || Number.isNaN(tb) ? a > b : ta > tb;
+};
+
+/** KfcTag returns the keyforge.cards form of a DoK tag name, or "" if it has none. */
+export const kfcTag = (name: string): string =>
+  name
+    .toLowerCase()
+    .trim()
+    .split(/\s+/)
+    .join("-")
+    .replace(/[^\p{L}\p{N}_-]/gu, "")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 32);
+
+interface NoteBase {
+  note: string;
+  tags: string[];
+}
+
+/**
+ * Engine runs one sync at a time. A sync reads the Master Vault decks of
+ * each account, then copies them to each target account. A failed account
+ * does not stop the others: an account that answers 401 or 403 is marked as
+ * signed out, and the next accounts go on.
+ */
+export class Engine {
+  private running: Promise<void> | null = null;
+  private ctrl: AbortController | null = null;
+  private errors: string[] = [];
+
+  private readonly d: Deps;
+  private readonly p: Pace;
+
+  constructor(d: Deps, p: Pace = pace) {
+    this.d = d;
+    this.p = p;
+  }
+
+  busy(): boolean {
+    return this.running !== null;
+  }
+
+  /** Start starts a sync. It returns false if a sync already runs. */
+  start(reason: SyncReason): boolean {
+    if (this.running !== null) {
+      return false;
+    }
+    const ctrl = new AbortController();
+    this.ctrl = ctrl;
+    this.running = this.sync(ctrl.signal, reason).finally(() => {
+      this.running = null;
+      this.ctrl = null;
+    });
+    return true;
+  }
+
+  /** Wait returns when the current sync ends. */
+  wait(): Promise<void> {
+    return this.running ?? Promise.resolve();
+  }
+
+  cancel(): void {
+    this.ctrl?.abort(new Error("Cancelled"));
+  }
+
+  private async progress(stage: string): Promise<void> {
+    let decks = 0;
+    for (const a of await this.d.store.accounts("mv")) {
+      decks += (await this.d.store.mvDecks(a.id)).length;
+    }
+    decks += (await this.d.store.mvDecks(legacy)).length;
+    this.d.notify(await this.d.store.setStatus({ stage, decks, heartbeat: this.d.now() }));
+  }
+
+  /** Wait sleeps ms, with a heartbeat that also keeps the service worker alive. */
+  private async pause(ms: number, signal: AbortSignal, stage: string): Promise<void> {
+    for (let left = ms; left > 0; left -= this.p.heartbeat) {
+      await this.d.sleep(Math.min(left, this.p.heartbeat), signal);
+      await this.progress(stage);
+    }
+  }
+
+  private async sync(signal: AbortSignal, reason: SyncReason): Promise<void> {
+    const { store, now, log } = this.d;
+    this.errors = [];
+    log(`sync start: ${reason}`);
+    this.d.notify(
+      await store.setStatus({
+        state: "running",
+        stage: "Starting",
+        started: now(),
+        heartbeat: now(),
+        error: "",
+      }),
+    );
+    try {
+      await this.settingsSync(signal);
+      const settings = await store.settings();
+      await this.currentMv(signal);
+      for (const a of await store.accounts("mv")) {
+        await this.each(a, signal, () => this.mvAccount(a, signal));
+      }
+      for (const t of targets) {
+        if (!settings.targets[t]) {
+          continue;
+        }
+        for (const a of await store.accounts(t)) {
+          await this.each(a, signal, () => this.target(t, a, settings, signal));
+        }
+      }
+      if (settings.notes.sync) {
+        await this.notesSync(settings, signal);
+      }
+    } catch (e) {
+      this.errors.push(signal.aborted ? "Cancelled" : message(e));
+    } finally {
+      const error = this.errors.join("; ");
+      log(`sync end${error === "" ? "" : `: ${error}`}`);
+      await this.progress("");
+      this.d.notify(await store.setStatus({ state: "idle", finished: now(), error }));
+    }
+  }
+
+  /** Each runs the sync of one account and keeps its error. */
+  private async each(a: Account, signal: AbortSignal, f: () => Promise<void>): Promise<void> {
+    if (a.signedOut) {
+      return;
+    }
+    try {
+      await f();
+    } catch (e) {
+      if (signal.aborted) {
+        throw e;
+      }
+      if (e instanceof AuthError) {
+        await this.d.store.signOut(a.site, a.id);
+        this.errors.push(`${siteNames[a.site]} ${a.username}: sign in again`);
+        return;
+      }
+      this.errors.push(`${siteNames[a.site]} ${a.username}: ${message(e)}`);
+    }
+  }
+
+  /** CurrentMv adds the Master Vault account of the browser sign-in. */
+  private async currentMv(signal: AbortSignal): Promise<void> {
+    const token = await this.d.mvToken();
+    if (token === null) {
+      return;
+    }
+    try {
+      const u = await this.d.mv.whoami(token, signal);
+      await this.d.store.putAccount({
+        site: "mv",
+        id: u.id,
+        username: u.username,
+        token,
+        signedOut: false,
+        seen: this.d.now(),
+      });
+      await this.d.store.adoptLegacy("mv", u.id);
+    } catch (e) {
+      if (!(e instanceof AuthError)) {
+        throw e;
+      }
+    }
+  }
+
+  private async mvPage(a: Account, page: number, signal: AbortSignal) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.d.mv.decksPage(a.token, a.id, page, signal);
+      } catch (e) {
+        if (e instanceof HttpError && e.status === 429 && attempt < 3) {
+          await this.pause(this.p.mvRetry, signal, "Master Vault: waiting for the rate limit");
+          continue;
+        }
+        throw e;
+      }
+    }
+  }
+
+  /**
+   * MvAccount reads the decks of an account, newest first. It stops at the
+   * first page with no new deck, or reads all pages for a new account.
+   */
+  private async mvAccount(a: Account, signal: AbortSignal): Promise<void> {
+    const { store } = this.d;
+    const known = new Set(await store.mvDecks(a.id));
+    const first = known.size === 0;
+    for (let page = 1; ; page++) {
+      const { ids } = await this.mvPage(a, page, signal);
+      const fresh = ids.filter((id) => !known.has(id));
+      await store.addMvDecks(a.id, fresh);
+      for (const id of fresh) {
+        known.add(id);
+      }
+      await this.progress(`${siteNames.mv} ${a.username}: page ${page}`);
+      if (ids.length < mvPageSize || (!first && fresh.length === 0)) {
+        break;
+      }
+      await this.d.sleep(this.p.mvPage, signal);
+    }
+    await this.transfers(a, signal);
+  }
+
+  /** FullWalk reads all the decks of an account, and records the ones that left. */
+  private async fullWalk(a: Account, signal: AbortSignal): Promise<void> {
+    const ids: string[] = [];
+    for (let page = 1; ; page++) {
+      const r = await this.mvPage(a, page, signal);
+      ids.push(...r.ids);
+      await this.progress(`${siteNames.mv} ${a.username}: check page ${page}`);
+      if (r.ids.length < mvPageSize) {
+        break;
+      }
+      await this.d.sleep(this.p.mvPage, signal);
+    }
+    await this.d.store.setMvDecks(a.id, ids);
+  }
+
+  /**
+   * Transfers reads the newest deck transfers. A finished transfer from the
+   * account records the deck as gone. A transfer without a deck ID, or a
+   * full page of new transfers, starts a full walk of the decks instead.
+   */
+  private async transfers(a: Account, signal: AbortSignal): Promise<void> {
+    const { store } = this.d;
+    const key = `transfer.${a.id}`;
+    const last = await store.meta<string>(key);
+    const list = await this.d.mv.transfers(a.token, 1, signal);
+    const newest = list.reduce((m, t) => (later(t.date, m) ? t.date : m), "");
+    if (last === undefined) {
+      await store.setMeta(key, newest);
+      return;
+    }
+    const fresh = list.filter((t) => later(t.date, last) && finished(t));
+    if (fresh.length === 0) {
+      return;
+    }
+    const out = fresh.filter((t) => t.from === a.username);
+    const inc = fresh.filter((t) => t.to === a.username && t.deckId !== "");
+    await store.addMvDecks(
+      a.id,
+      inc.map((t) => t.deckId),
+    );
+    if (out.some((t) => t.deckId === "") || list.length >= 25) {
+      await this.fullWalk(a, signal);
+    } else if (out.length > 0) {
+      await store.addGone(
+        a.id,
+        out.map((t) => t.deckId),
+      );
+    }
+    await store.setMeta(key, newest);
+  }
+
+  /** Decks returns the Master Vault decks that a target account gets, and the ones that left. */
+  private async decks(settings: Settings, a: Account): Promise<{ want: string[]; gone: string[] }> {
+    const { store } = this.d;
+    const ids = [...(await store.accounts("mv")).map((m) => m.id), legacy];
+    const want = new Set<string>();
+    const gone = new Set<string>();
+    for (const id of sources(settings, accountKey(a), ids)) {
+      for (const d of await store.mvDecks(id)) {
+        want.add(d);
+      }
+      for (const d of await store.gone(id)) {
+        gone.add(d);
+      }
+    }
+    for (const d of want) {
+      gone.delete(d);
+    }
+    return { want: [...want], gone: [...gone] };
+  }
+
+  private async target(
+    t: Target,
+    a: Account,
+    settings: Settings,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { want, gone } = await this.decks(settings, a);
+    switch (t) {
+      case "dok":
+        return this.dokAccount(a, want, settings.remove.dok ? gone : [], signal);
+      case "tco":
+        return this.tcoAccount(a, want, settings.remove.tco ? gone : [], signal);
+      case "kfc":
+        return this.kfcAccount(a, want, settings.remove.kfc ? gone : [], signal);
+    }
+  }
+
+  private async libraryDue(t: Target, a: Account): Promise<boolean> {
+    const at = await this.d.store.meta<number>(`library.${t}.${a.id}`);
+    return at === undefined || this.d.now() - at > this.p.library;
+  }
+
+  private async dokLibrary(a: Account, signal: AbortSignal): Promise<void> {
+    const { store, dok } = this.d;
+    await this.progress(`${siteNames.dok} ${a.username}: reading the library`);
+    const lib = await dok.library(a.token, a.username, signal);
+    await store.markDone("dok", a.id, Object.fromEntries(lib.map((d) => [d.keyforgeId, "ok"])));
+    await store.addSiteIds("dok", a.id, Object.fromEntries(lib.map((d) => [d.keyforgeId, d.id])));
+    await store.setMeta(`library.dok.${a.id}`, this.d.now());
+  }
+
+  private async dokAccount(
+    a: Account,
+    want: string[],
+    gone: string[],
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { store, dok } = this.d;
+    await dok.whoami(a.token, signal);
+    await store.adoptLegacy("dok", a.id);
+    if (await this.libraryDue("dok", a)) {
+      await this.dokLibrary(a, signal);
+    }
+    const done = await store.done("dok", a.id);
+    const todo = want.filter((id) => done[id] === undefined);
+    for (const [i, id] of todo.entries()) {
+      let r = await dok.import(a.token, id, signal);
+      for (let attempt = 1; r === "retry" && attempt <= 5; attempt++) {
+        await this.d.sleep(this.p.dokRetry * attempt, signal);
+        r = await dok.import(a.token, id, signal);
+      }
+      if (r === "retry") {
+        this.errors.push(
+          `${siteNames.dok} ${a.username}: rate limit, ${todo.length - i} decks left`,
+        );
+        break;
+      }
+      await store.markDone("dok", a.id, { [id]: r });
+      await this.progress(`${siteNames.dok} ${a.username}: ${i + 1}/${todo.length}`);
+    }
+    const remove = gone.filter((id) => done[id] === "ok");
+    if (remove.length === 0) {
+      return;
+    }
+    let ids = await store.siteIds("dok", a.id);
+    if (remove.some((id) => ids[id] === undefined)) {
+      await this.dokLibrary(a, signal);
+      ids = await store.siteIds("dok", a.id);
+    }
+    for (const id of remove) {
+      const dokId = ids[id];
+      if (dokId !== undefined) {
+        await dok.unown(a.token, dokId, signal);
+      }
+      await store.unmarkDone("dok", a.id, [id]);
+    }
+  }
+
+  private async tcoAccount(
+    a: Account,
+    want: string[],
+    gone: string[],
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { store, tco } = this.d;
+    const { token } = await tco.access(a.token, signal);
+    await store.adoptLegacy("tco", a.id);
+    if (await this.libraryDue("tco", a)) {
+      await this.progress(`${siteNames.tco} ${a.username}: reading the library`);
+      const lib = await tco.library(token, signal);
+      await store.markDone(
+        "tco",
+        a.id,
+        Object.fromEntries(Object.keys(lib).map((id) => [id, "ok"])),
+      );
+      await store.addSiteIds("tco", a.id, lib);
+      await store.setMeta(`library.tco.${a.id}`, this.d.now());
+    }
+    const done = await store.done("tco", a.id);
+    const todo = want.filter((id) => done[id] === undefined);
+    const backoffKey = `tco.backoff.${a.id}`;
+    for (const [i, id] of todo.entries()) {
+      const r = await tco.import(token, id, signal);
+      let backoff = (await store.meta<number>(backoffKey)) ?? 1;
+      if (r.result === "rate limit") {
+        backoff = Math.min(backoff * 2, this.p.tcoMaxBackoff);
+      } else {
+        backoff = 1;
+        if (r.result !== "unknown") {
+          await store.markDone("tco", a.id, { [id]: r.result === "exists" ? "ok" : r.result });
+        }
+        if (r.id !== "") {
+          await store.addSiteIds("tco", a.id, { [id]: r.id });
+        }
+      }
+      await store.setMeta(backoffKey, backoff);
+      const stage = `${siteNames.tco} ${a.username}: ${i + 1}/${todo.length}`;
+      await this.progress(stage);
+      if (i < todo.length - 1) {
+        await this.pause(this.p.tco * backoff, signal, stage);
+      }
+    }
+    const ids = await store.siteIds("tco", a.id);
+    for (const id of gone.filter((g) => done[g] === "ok")) {
+      const tcoId = ids[id];
+      if (tcoId !== undefined && tcoId !== "") {
+        await tco.remove(token, tcoId, signal);
+      }
+      await store.unmarkDone("tco", a.id, [id]);
+    }
+  }
+
+  private async kfcAccount(
+    a: Account,
+    want: string[],
+    gone: string[],
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { store, kfc } = this.d;
+    const done = await store.done("kfc", a.id);
+    const todo = want.filter((id) => done[id] === undefined);
+    for (let i = 0; i < todo.length; i += 500) {
+      const batch = todo.slice(i, i + 500);
+      await kfc.mine(a.token, batch, signal);
+      await store.markDone("kfc", a.id, Object.fromEntries(batch.map((id) => [id, "ok"])));
+      await this.progress(
+        `${siteNames.kfc} ${a.username}: ${Math.min(i + 500, todo.length)}/${todo.length}`,
+      );
+    }
+    const remove = gone.filter((id) => done[id] === "ok");
+    for (let i = 0; i < remove.length; i += 500) {
+      const batch = remove.slice(i, i + 500);
+      await kfc.unmine(a.token, batch, signal);
+      await store.unmarkDone("kfc", a.id, batch);
+    }
+  }
+
+  /**
+   * SettingsSync keeps the settings the same in the extension and on the
+   * keyforge.cards account: the later change wins.
+   */
+  async settingsSync(signal?: AbortSignal): Promise<void> {
+    const { store, kfc } = this.d;
+    const a = (await store.accounts("kfc")).find((x) => !x.signedOut);
+    if (a === undefined) {
+      return;
+    }
+    try {
+      const local = await store.settings();
+      const remote = await kfc.settings(a.token, signal);
+      if (remote !== null && remote.updatedAt > local.updatedAt) {
+        await store.setSettings(remote);
+      } else if (remote === null || local.updatedAt > remote.updatedAt) {
+        await kfc.setSettings(a.token, local, signal);
+      }
+    } catch (e) {
+      if (e instanceof AuthError) {
+        await store.signOut("kfc", a.id);
+        this.errors.push(`${siteNames.kfc} ${a.username}: sign in again`);
+        return;
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * NotesSync copies the notes and tags between the first DoK account and
+   * the keyforge.cards account, for the decks on both sites. DoK tags need
+   * a DoK Patreon tier: without it, the tags stay as they are.
+   */
+  private async notesSync(settings: Settings, signal: AbortSignal): Promise<void> {
+    const { store, dok, kfc } = this.d;
+    const da = (await store.accounts("dok")).find((x) => !x.signedOut);
+    const ka = (await store.accounts("kfc")).find((x) => !x.signedOut);
+    if (da === undefined || ka === undefined) {
+      return;
+    }
+    await this.progress("Notes and tags");
+    const baseKey = `notes.${da.id}.${ka.id}`;
+    const base = (await store.meta<Record<string, NoteBase>>(baseKey)) ?? {};
+    let dokIds = await store.siteIds("dok", da.id);
+    if (Object.keys(dokIds).length === 0) {
+      await this.dokLibrary(da, signal);
+      dokIds = await store.siteIds("dok", da.id);
+    }
+    const byDok = new Map(Object.entries(dokIds).map(([kf, d]) => [d, kf]));
+
+    const dokNotes = new Map<string, string>();
+    for (const n of await dok.notes(da.token, signal)) {
+      const kf = byDok.get(n.dokId);
+      if (kf !== undefined) {
+        dokNotes.set(kf, n.notes);
+      }
+    }
+    let tagNames: Record<string, string> | null = null;
+    const dokTags = new Map<string, string[]>();
+    try {
+      tagNames = await dok.tags(da.token, signal);
+      const deckTags = await dok.deckTags(da.token, signal);
+      for (const [dokId, tagIds] of Object.entries(deckTags)) {
+        const kf = byDok.get(dokId);
+        if (kf !== undefined) {
+          dokTags.set(
+            kf,
+            tagIds.map((t) => kfcTag(tagNames?.[t] ?? "")).filter((t) => t !== ""),
+          );
+        }
+      }
+    } catch (e) {
+      if (!(e instanceof AuthError)) {
+        throw e;
+      }
+      tagNames = null;
+    }
+    const kfcDecks = new Map((await kfc.notes(ka.token, signal)).map((d) => [d.id, d]));
+    const ids = new Set([
+      ...dokNotes.keys(),
+      ...dokTags.keys(),
+      ...kfcDecks.keys(),
+      ...Object.keys(base),
+    ]);
+    const push: { id: string; note: string; tags: string[] }[] = [];
+    const tagIdByName = new Map(Object.entries(tagNames ?? {}).map(([id, n]) => [kfcTag(n), id]));
+    for (const id of ids) {
+      const dokId = dokIds[id];
+      if (dokId === undefined) {
+        continue;
+      }
+      const b = base[id] ?? { note: "", tags: [] };
+      const dn = dokNotes.get(id) ?? "";
+      const kd = kfcDecks.get(id) ?? { id, note: "", tags: [] };
+      const note = mergeNote(b.note, dn, kd.note, settings.notes.winner);
+      const dt = (dokTags.get(id) ?? []).sort();
+      const tags = tagNames === null ? kd.tags : mergeTags(b.tags, dt, kd.tags);
+      if (note !== dn) {
+        await dok.setNotes(da.token, dokId, note, signal);
+      }
+      if (tagNames !== null) {
+        for (const t of tags.filter((x) => !dt.includes(x))) {
+          let tagId = tagIdByName.get(t);
+          if (tagId === undefined) {
+            tagId = await dok.createTag(da.token, t, signal);
+            tagIdByName.set(t, tagId);
+          }
+          await dok.tagDeck(da.token, tagId, dokId, true, signal);
+        }
+        for (const t of dt.filter((x) => !tags.includes(x))) {
+          const tagId = tagIdByName.get(t);
+          if (tagId !== undefined) {
+            await dok.tagDeck(da.token, tagId, dokId, false, signal);
+          }
+        }
+      }
+      if (note !== kd.note || tags.join(" ") !== [...kd.tags].sort().join(" ")) {
+        push.push({ id, note, tags });
+      }
+      base[id] = { note, tags };
+    }
+    for (let i = 0; i < push.length; i += 200) {
+      await kfc.setNotes(ka.token, push.slice(i, i + 200), signal);
+    }
+    await store.setMeta(baseKey, base);
+  }
+}

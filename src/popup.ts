@@ -1,310 +1,185 @@
-import { getCredsDok } from './bg-dok.js'
-import { getCredsMv } from './bg-mv.js'
-import { getCredsTco } from './bg-tco.js'
-import { conf } from './conf.js'
-import { browser } from './lib-browser.js'
-import { html } from './lib-html.js'
-import { storage } from './lib-storage.js'
-import { timer } from './lib-timer.js'
+import { dokBase } from "./sites/dok.ts";
+import { amasserBase } from "./sites/kfc.ts";
+import { mvBase } from "./sites/mv.ts";
+import { tcoBase } from "./sites/tco.ts";
+import type { Request, Settings, Site, State, Status } from "./types.ts";
 
-/**
- * Main entry point for the KeyForge Amasser extension popup
- * Initializes event listeners, loads quotes, state, and user information
- */
-document.addEventListener('DOMContentLoaded', async () => {
-  try {
-    setupListeners()
-    loadQuotes()
-    loadState()
-  } catch (error) {
-    console.error(`KFA: POP: Error initializing popup: ${error}`)
+const quotes = [
+  "“Always clear your search history.” -Dr. Escotera",
+  "“As far as oblivions go, it's in my bottom three.” -Dr. Escotera",
+  "“Do you want imps? This is how you get imps.”",
+  "“Enjoy your survival bonus of an extra quarter portion.”",
+  "“History repeats itself.” -Human Proverb",
+  "“I told you to stay off the furniture!”",
+  "“I've explored thousands of possible futures. Somehow they all end up here.” -Qincan, Alliance outcast",
+  "“If you had seen what I have seen, you'd be mad too.” -the Mad Prophet Gizelhart",
+  "“Ingram, put that down! We're surrounded!” -Lieutenant Khrkhar",
+  "“Was that you, or the cave?” -Captain Val Jericho",
+  "“We can learn so much from our animal friends.”",
+  "“You! Æmber lover. You're next.”",
+  "Abolish ICE, defund police",
+  "Abortion access is a community responsibility",
+  "ACAB",
+  "Black lives matter",
+  "Chinga la migra",
+  "Free Palestine",
+  "Trans rights are human rights",
+];
+
+const syncText = "Syncing... ";
+
+const signIn: Record<Site, string> = {
+  mv: `${mvBase}/my-decks`,
+  dok: dokBase,
+  tco: tcoBase,
+  kfc: `${amasserBase}/settings`,
+};
+
+const send = <T>(r: Request): Promise<T> => chrome.runtime.sendMessage(r) as Promise<T>;
+
+const el = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+
+let state: State | null = null;
+let frame = 0;
+let spin: ReturnType<typeof setInterval> | null = null;
+
+/** Users shows the accounts of a site, or a sign-in link if it has none. */
+const users = (site: Site): void => {
+  const box = el<HTMLSpanElement>(`${site}-username`);
+  box.replaceChildren();
+  box.style.display = "inline";
+  const accounts = state?.accounts.filter((a) => a.site === site) ?? [];
+  const link = (text: string): HTMLAnchorElement => {
+    const a = document.createElement("a");
+    a.href = signIn[site];
+    a.target = "_blank";
+    a.rel = "noopener";
+    a.textContent = text;
+    return a;
+  };
+  if (accounts.length === 0) {
+    box.append(": ", link("Login"));
+    return;
   }
-})
+  box.append(": ");
+  accounts.forEach((a, i) => {
+    if (i > 0) {
+      box.append(", ");
+    }
+    box.append(a.signedOut ? link(`${a.username} (sign in again)`) : a.username);
+  });
+};
 
-/**
- * Sets up all event listeners for the popup interface
- * Includes message listeners, toggle controls, buttons, and mouse interactions
- */
-const setupListeners = async () => {
-  // Listen for messages from background script
-  chrome.runtime.onMessage.addListener((message: SyncMessage) => {
-    handleMessages(message)
-  })
+const toggles: [string, (s: Settings) => boolean, (s: Settings, v: boolean) => void][] = [
+  ["sync-dok-toggle", (s) => s.targets.dok, (s, v) => (s.targets.dok = v)],
+  ["sync-tco-toggle", (s) => s.targets.tco, (s, v) => (s.targets.tco = v)],
+  ["sync-kfc-toggle", (s) => s.targets.kfc, (s, v) => (s.targets.kfc = v)],
+  ["sync-auto-toggle", (s) => s.auto, (s, v) => (s.auto = v)],
+  ["link-dok-toggle", (s) => s.links.dok, (s, v) => (s.links.dok = v)],
+];
 
-  // Listen for toggle events
-  html.toggleListener('link-dok-toggle', 'linkDok')
-  html.toggleListener('sync-auto-toggle', 'syncAuto')
-  html.toggleListener('sync-dok-toggle', 'syncDok', loadState)
-  html.toggleListener('sync-tco-toggle', 'syncTco', loadState)
-
-  // Listen for button clicks
-  await html.buttonUpdate('clear-data', clearData, conf.btn.clearData, false)
-  await html.buttonUpdate('sync-decks', syncDecks, conf.btn.syncDecks, false)
-
-  // Background gradient effect
-  const body = document.querySelector('body')
-  const main = document.querySelector('main')
-  if (body && main) {
-    document.addEventListener('mousemove', (e: MouseEvent) => {
-      const x = e.clientX
-      const y = e.clientY
-
-      // Obfuscate angle
-      const angle = Math.atan2(x + 2 * y, y - 2 * x) * (180 / Math.PI) * 4
-
-      body.style.setProperty(
-        '--gradient-angle-body',
-        `${(angle * 2 + x + y) % 360}deg`,
-      )
-      main.style.setProperty('--gradient-angle-main', `${angle % 360}deg`)
-    })
+const showStatus = (s: Status): void => {
+  const running = s.state === "running";
+  el<HTMLSpanElement>("deck-count").textContent = s.decks.toLocaleString();
+  for (const [id] of toggles) {
+    el<HTMLInputElement>(id).disabled = running;
   }
-}
-
-/**
- * Loads the current state from storage and updates the UI.
- * Retrieves deck count and settings, then updates toggles and loads user information.
- */
-const loadState = async () => {
-  const { mv } = await storage.decks.get()
-  console.debug(`KFA: POP: Deck count: ${Object.keys(mv).length}`)
-  const deckCountElement = document.getElementById('deck-count')
-  if (deckCountElement) {
-    deckCountElement.textContent = Object.keys(mv || {}).length.toLocaleString()
+  const sync = el<HTMLButtonElement>("sync-decks");
+  const clear = el<HTMLButtonElement>("clear-data");
+  sync.disabled = running;
+  clear.textContent = running ? "Cancel Sync" : "Clear Data";
+  const line = running ? s.stage : s.error;
+  el<HTMLParagraphElement>("status").textContent = line;
+  if (running && spin === null) {
+    spin = setInterval(() => {
+      frame = (frame + 1) % syncText.length;
+      sync.textContent = syncText.slice(frame) + syncText.slice(0, frame);
+      document.body.style.setProperty("--count", `${(frame * 97) % 360}deg`);
+    }, 500);
+  } else if (!running && spin !== null) {
+    clearInterval(spin);
+    spin = null;
+    sync.textContent = "Sync Decks";
   }
+};
 
-  const settings = await storage.settings.get()
-  html.toggleState('link-dok-toggle', settings.linkDok)
-  html.toggleState('sync-auto-toggle', settings.syncAuto)
-  html.toggleState('sync-dok-toggle', settings.syncDok)
-  html.toggleState('sync-tco-toggle', settings.syncTco)
-
-  loadUsers(settings)
-}
-
-/**
- * Loads and displays user information for all enabled services.
- * Handles login states and updates UI accordingly.
- * Waits for all user authentication checks before enabling sync controls.
- *
- * @param settings - The current extension settings
- */
-const loadUsers = async (settings: Settings) => {
-  const userPromises = [
-    html.userLoad(
-      'mv-username',
-      `${conf.mvBaseUrl}/my-decks`,
-      getCredsMv,
-      conf.btn.loginMv,
-    ),
-  ]
-
-  if (settings.syncDok) {
-    userPromises.push(
-      html.userLoad(
-        'dok-username',
-        conf.dokBaseUrl,
-        getCredsDok,
-        conf.btn.loginDok,
-      ),
-    )
+const render = (): void => {
+  if (state === null) {
+    return;
   }
-
-  if (settings.syncTco) {
-    userPromises.push(
-      html.userLoad(
-        'tco-username',
-        conf.tcoBaseUrl,
-        getCredsTco,
-        conf.btn.loginTco,
-      ),
-    )
+  for (const [id, get] of toggles) {
+    el<HTMLInputElement>(id).checked = get(state.settings);
   }
+  for (const site of ["mv", "dok", "tco", "kfc"] as const) {
+    users(site);
+  }
+  showStatus(state.status);
+};
 
-  await Promise.allSettled(userPromises)
-    .then(async (r: PromiseSettledResult<void>[]) => {
-      if (
-        !r.every(r => {
-          return r.status === 'fulfilled'
-        })
-      ) {
-        return console.debug(`KFA POP: Not logged in to all accounts`)
+const load = async (): Promise<void> => {
+  state = await send<State>({ type: "GET_STATE" });
+  render();
+};
+
+const setup = (): void => {
+  el<HTMLLabelElement>("quote").textContent =
+    quotes[Math.floor(Math.random() * quotes.length)] ?? "";
+  for (const [id, , set] of toggles) {
+    el<HTMLInputElement>(id).addEventListener("change", (e) => {
+      if (state === null) {
+        return;
       }
-      console.debug(`KFA: POP: Logged in to all accounts`)
-      await syncStatus(false)
-      resetButtons()
-    })
-    .catch((error: Error) => {
-      console.warn(`KFA: POP: Error loading users: ${JSON.stringify(error)}`)
-    })
-}
-
-/**
- * Handles messages from background script.
- * Processes various message types including sync events, errors, and deck count updates.
- *
- * @param message - Message object from background script
- * @param message.type - Type of message (SYNC_COMPLETE, SYNC_ERROR, DECK_COUNT, etc.)
- * @param message.error - Error message if type is SYNC_ERROR
- * @param message.decks - Deck count if type is DECK_COUNT
- */
-const handleMessages = async (message: SyncMessage): Promise<boolean> => {
-  switch (message.type) {
-    case 'DECK_COUNT':
-      deckCount(message.decks)
-      break
-
-    case 'RELOAD_USERS':
-      console.debug(`KFA: POP: Reloading users`)
-      loadState()
-      break
-
-    case 'SYNC_COMPLETE':
-      console.debug(`KFA: POP: Sync completed`)
-      resetButtons()
-      break
-
-    case 'SYNC_ERROR':
-      console.warn(`KFA: POP: Sync failed: ${message.error}`)
-      resetButtons()
-      break
-
-    case 'SYNC_START':
-      syncStatus(true)
-      break
-
-    default:
-      console.debug(`KFA: POP: Unknown message type: ${message.type}`)
+      const s = structuredClone(state.settings);
+      set(s, (e.target as HTMLInputElement).checked);
+      void send<State>({ type: "SET_SETTINGS", settings: s }).then((st) => {
+        state = st;
+        render();
+      });
+    });
   }
-  return false
-}
-
-/**
- * Cancels ongoing synchronization processes.
- * Removes sync flags from storage and reloads the extension runtime.
- */
-const cancelSync = (): void => {
-  console.debug(`KFA: POP: Reloading extension`)
-  browser.reload()
-}
-
-/**
- * Updates the deck count display in the UI.
- *
- * @param count - The number of decks to display
- */
-const deckCount = (count: number): void => {
-  const deckCountElement = document.getElementById('deck-count')
-  if (deckCountElement) {
-    deckCountElement.textContent = (count || '0').toLocaleString()
-  }
-}
-
-/**
- * Clears all extension data from local storage.
- * Updates UI to show confirmation and reloads state.
- */
-const clearData = (): void => {
-  chrome.storage.local.clear(() => {
-    console.debug(`KFA: POP: All data cleared`)
-    loadState()
-  })
-
-  const clearDataElement = document.getElementById('clear-data')
-  if (clearDataElement && clearDataElement instanceof HTMLButtonElement) {
-    clearDataElement.textContent = 'Data Cleared!'
-    clearDataElement.disabled = true
-    setTimeout(() => {
-      clearDataElement.textContent = conf.btn.clearData
-      clearDataElement.disabled = false
-    }, conf.timeoutMs)
-  }
-}
-
-/**
- * Loads and displays a random quote from the configuration.
- */
-const loadQuotes = (): void => {
-  const quoteElement = document.getElementById('quote')
-  if (quoteElement) {
-    quoteElement.textContent =
-      conf.quotes[Math.floor(Math.random() * conf.quotes.length)]
-  }
-}
-
-/**
- * Resets all UI elements to their default non-syncing state.
- * Re-enables buttons and toggles, updates text content.
- */
-const resetButtons = async () => {
-  console.debug(`KFA: POP: Resetting buttons`)
-  html.toggleDisabled('link-dok-toggle', false)
-  html.toggleDisabled('sync-auto-toggle', false)
-  html.toggleDisabled('sync-dok-toggle', false)
-  html.toggleDisabled('sync-tco-toggle', false)
-  html.buttonUpdate('sync-decks', syncDecks, conf.btn.syncDecks, false)
-
-  const clearDataElement = document.getElementById('clear-data')
-  if (clearDataElement && clearDataElement instanceof HTMLButtonElement) {
-    if (clearDataElement.textContent !== conf.btn.clearData) {
-      html.buttonUpdate('clear-data', clearData, conf.btn.syncFinished, true)
-      await timer.sleep(conf.btn.resetMs)
+  el<HTMLButtonElement>("sync-decks").addEventListener("click", () => {
+    void send({ type: "SYNC_START", reason: "button" }).then(load);
+  });
+  el<HTMLButtonElement>("clear-data").addEventListener("click", () => {
+    if (state?.status.state === "running") {
+      void send({ type: "SYNC_CANCEL" });
+      return;
     }
-    clearDataElement.textContent = conf.btn.clearData
-    clearDataElement.disabled = false
-  }
-}
-
-/**
- * Triggers a deck synchronization process.
- * Updates UI state and sends sync start message to background script.
- */
-const syncDecks = (): void => {
-  console.debug(`KFA: POP: Sync starting`)
-  syncStatus(true)
-  browser.sendMessage({ type: 'SYNC_START' })
-}
-
-/**
- * Monitors sync status and updates UI accordingly.
- * Continues checking while any sync process is active.
- *
- * @param wait - Whether to wait for sync to start
- */
-const syncStatus = async (wait: boolean) => {
-  console.debug(`KFA: POP: Checking sync status`)
-  await timer.monitorSync(conf.syncMessages, wait, syncStatusUpdate)
-  console.debug(`KFA: POP: Sync finished`)
-}
-
-/**
- * Updates the UI to show sync is in progress.
- * Disables controls and shows animated sync text.
- *
- * @param text - The sync status text to display
- */
-const syncStatusUpdate = async (text: string) => {
-  document.querySelectorAll('input[type="checkbox"]').forEach(toggle => {
-    if (toggle instanceof HTMLInputElement) {
-      toggle.disabled = true
+    if (
+      window.confirm("Clear the decks that Amasser has synced? The sign-ins and settings stay.")
+    ) {
+      void chrome.storage.local.get(null).then(async (all) => {
+        await chrome.storage.local.remove(
+          Object.keys(all).filter((k) => /^(decks|gone|done|ids|meta)\./.test(k)),
+        );
+        await load();
+      });
     }
-  })
+  });
+  chrome.runtime.onMessage.addListener((m: { type: string; status?: Status }) => {
+    if (m.type === "STATUS" && m.status !== undefined && state !== null) {
+      state.status = m.status;
+      if (m.status.state === "idle") {
+        void load();
+      } else {
+        showStatus(m.status);
+      }
+    }
+  });
+  const body = document.body;
+  const main = document.querySelector("main");
+  document.addEventListener("mousemove", (e: MouseEvent) => {
+    const angle =
+      Math.atan2(e.clientX + 2 * e.clientY, e.clientY - 2 * e.clientX) * (180 / Math.PI) * 4;
+    body.style.setProperty(
+      "--gradient-angle-body",
+      `${(angle * 2 + e.clientX + e.clientY) % 360}deg`,
+    );
+    main?.style.setProperty("--gradient-angle-main", `${angle % 360}deg`);
+  });
+};
 
-  await html.buttonUpdate('sync-decks', syncDecks, text, true)
-  await html.buttonUpdate('clear-data', cancelSync, conf.btn.cancelSync, false)
-
-  // Randomly rotate the background gradients
-  const body = document.querySelector('body')
-  if (body) {
-    const currentCount =
-      parseFloat(
-        getComputedStyle(body)
-          .getPropertyValue('--count')
-          .trim()
-          .replace('deg', ''),
-      ) || 0
-    const newCount = currentCount + Math.floor(Math.random() * 240) + 60
-    // console.debug(`KFA: POP: Rotating background gradient`)
-    body.style.setProperty('--count', `${newCount % 360}deg`)
-  }
-}
+document.addEventListener("DOMContentLoaded", () => {
+  setup();
+  void load();
+});

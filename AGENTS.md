@@ -23,3 +23,12 @@ and keyforge.cards (kf.c).
 - Use the MV deck transfers (`GET /api/decks/transfers`) to find changed
   decks. Crawl MV only for the decks that changed, at the normal MV pace.
 - Keep the delete options off by default.
+
+## Development
+
+- Use Vite+ and pnpm: `vp install`, `vp run build`, `vp check --fix`, `vp test`.
+- Load the repository as an unpacked extension in Chrome to test it. `dist/`
+  is the build output.
+- Keep the site API clients in `src/sites/`. Take each route from the site
+  source, not from a guess: DoK is github.com/Novalaina/decks-of-keyforge,
+  TCO is github.com/keyteki/keyteki.

@@ -1,0 +1,126 @@
+import { arr, call, type Fetch, obj, str } from "../http.ts";
+import { normalize } from "../settings.ts";
+import type { Settings } from "../types.ts";
+
+export const loginBase = "https://login.keyforge.cards";
+export const decksBase = "https://decks.keyforge.cards";
+export const amasserBase = "https://amasser.keyforge.cards";
+
+export interface KfcUser {
+  id: string;
+  name: string;
+  username: string;
+}
+
+/** The note and the tags of one deck on keyforge.cards. */
+export interface KfcDeck {
+  id: string;
+  note: string;
+  tags: string[];
+}
+
+/**
+ * Kfc calls keyforge.cards. The extension keeps a refresh token from
+ * login.keyforge.cards, which the account page can revoke. It trades the
+ * refresh token for a 15-minute access token, and calls decks.keyforge.cards
+ * with the access token.
+ */
+export class Kfc {
+  private access: { token: string; until: number; refresh: string } | null = null;
+
+  private readonly f: Fetch;
+  private readonly now: () => number;
+
+  constructor(f: Fetch, now: () => number = Date.now) {
+    this.f = f;
+    this.now = now;
+  }
+
+  /** Connect checks a new refresh token and returns its user. */
+  async connect(refresh: string, signal?: AbortSignal): Promise<KfcUser> {
+    this.access = null;
+    return (await this.trade(refresh, signal)).user;
+  }
+
+  private async trade(
+    refresh: string,
+    signal?: AbortSignal,
+  ): Promise<{ token: string; user: KfcUser }> {
+    const r = obj(
+      await call(this.f, `${loginBase}/api/extension/access`, {
+        method: "POST",
+        headers: { accept: "application/json", authorization: `Bearer ${refresh}` },
+        signal: signal ?? null,
+      }),
+    );
+    const u = obj(r["user"]);
+    const token = str(r["token"]);
+    const expires = typeof r["expiresIn"] === "number" ? r["expiresIn"] : 900;
+    this.access = { token, refresh, until: this.now() + (expires - 60) * 1000 };
+    return {
+      token,
+      user: { id: str(u["id"]), name: str(u["name"]), username: str(u["username"]) },
+    };
+  }
+
+  private async token(refresh: string, signal?: AbortSignal): Promise<string> {
+    if (this.access !== null && this.access.refresh === refresh && this.access.until > this.now()) {
+      return this.access.token;
+    }
+    return (await this.trade(refresh, signal)).token;
+  }
+
+  private async api(
+    refresh: string,
+    method: string,
+    path: string,
+    signal?: AbortSignal,
+    body?: unknown,
+  ) {
+    const token = await this.token(refresh, signal);
+    return call(this.f, `${decksBase}${path}`, {
+      method,
+      headers: {
+        accept: "application/json",
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: body === undefined ? null : JSON.stringify(body),
+      signal: signal ?? null,
+    });
+  }
+
+  /** Settings returns the settings kept on the account, or null if it has none. */
+  async settings(refresh: string, signal?: AbortSignal): Promise<Settings | null> {
+    const r = await this.api(refresh, "GET", "/api/amasser/settings", signal);
+    const s = obj(r)["settings"];
+    return s === undefined || s === null ? null : normalize(s);
+  }
+
+  async setSettings(refresh: string, s: Settings, signal?: AbortSignal): Promise<void> {
+    await this.api(refresh, "PUT", "/api/amasser/settings", signal, { settings: s });
+  }
+
+  /** Mine marks decks as the user's. A mark from Amasser has the source "amasser". */
+  async mine(refresh: string, ids: string[], signal?: AbortSignal): Promise<void> {
+    await this.api(refresh, "POST", "/api/amasser/mine", signal, { ids });
+  }
+
+  async unmine(refresh: string, ids: string[], signal?: AbortSignal): Promise<void> {
+    await this.api(refresh, "POST", "/api/amasser/unmine", signal, { ids });
+  }
+
+  /** Notes returns the decks of the user with a note or a tag. */
+  async notes(refresh: string, signal?: AbortSignal): Promise<KfcDeck[]> {
+    const r = obj(await this.api(refresh, "GET", "/api/amasser/notes", signal));
+    return arr(r["decks"]).map((d) => {
+      const o = obj(d);
+      return { id: str(o["id"]), note: str(o["note"]), tags: arr(o["tags"]).map(str) };
+    });
+  }
+
+  /** SetNotes sets the note and the full tag list of each deck. */
+  async setNotes(refresh: string, decks: KfcDeck[], signal?: AbortSignal): Promise<void> {
+    await this.api(refresh, "POST", "/api/amasser/notes", signal, { decks });
+  }
+}

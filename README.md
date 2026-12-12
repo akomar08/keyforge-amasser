@@ -1,6 +1,6 @@
 # KeyForge Amasser Browser Extension
 
-An unofficial browser extension for [Chrome](https://chromewebstore.google.com/detail/nmlpikoganplgciecgaboddhndemaohl) and [Firefox](https://addons.mozilla.org/en-US/firefox/addon/keyforge-amasser/) that collects KeyForge decks from your [Master Vault](https://www.keyforgegame.com/) account and syncs them to your [Decks of KeyForge](https://decksofkeyforge.com/) or [The Crucible Online](https://thecrucible.online/) accounts.
+An unofficial browser extension for [Chrome](https://chromewebstore.google.com/detail/nmlpikoganplgciecgaboddhndemaohl) and [Firefox](https://addons.mozilla.org/en-US/firefox/addon/keyforge-amasser/) that collects KeyForge decks from your [Master Vault](https://www.keyforgegame.com/) account and syncs them to your [Decks of KeyForge](https://decksofkeyforge.com/) or [The Crucible Online](https://thecrucible.online/) accounts, and to your [keyforge.cards](https://decks.keyforge.cards/) account.
 
 <!-- markdownlint-disable-next-line MD033 -->
 <img src="assets/screenshot-extension.png" alt="KeyForge Amasser Extension Screenshot" height="400">
@@ -9,28 +9,27 @@ An unofficial browser extension for [Chrome](https://chromewebstore.google.com/d
 
 ## Features
 
-- The deck list is stored in the extension - after an initial sync only newly scanned decks are synced.
-- An initial sync of 1000 decks to DoK can take less than 5 minutes.
-- An initial sync of 1000 decks to TCO can take a week due to rate limiting.
-- Syncs run in the background - once started the extension popup can be closed without interrupting the sync.
-- Syncs are atomic - if an error occurs the next sync will pick up where it left off.
-- Syncs can automatically run daily while the browser is open and on each visit or deck scan in MV as long as you are logged in to each site.
-- Option to add DoK links to MV.
+- The deck list is stored in the extension. After the first sync, a sync reads only the new decks: it stops at the first Master Vault page with no new deck.
+- The deck transfers of Master Vault show the decks that you traded away. A setting for each site removes these decks from DoK, TCO or keyforge.cards. The settings are off by default.
+- Several accounts on each site. The settings page maps the Master Vault accounts to each target account. If one account signs out, the sync of the other accounts goes on, and the popup shows "sign in again" for that account.
+- Notes and tags sync between DoK and keyforge.cards. If only one site changed a note, its note wins. If both changed it, a setting picks the site. Tags merge as a union, and a tag that one site removed goes. DoK tags need a DoK Patreon tier.
+- Syncs run in the background. The popup can be closed during a sync. A sync can be cancelled.
+- Syncs can run each day, on a deck scan in Master Vault, and on a Master Vault page load at most once each 30 minutes.
+- Links to DoK and keyforge.cards on the Master Vault deck pages.
+- The settings are on [amasser.keyforge.cards/settings](https://amasser.keyforge.cards/settings). If you sign in to keyforge.cards, the settings sync to your account. Without a sign-in they stay in the extension.
 - Includes fun, inspiring, and thought-provoking quotes to ponder while waiting for the sync to complete.
 - Brilliant graphic design that is bright enough to be seen across the Crucible all the way from Hub City to the Macis Swamp.
 
 ## Known issues
 
-- Switching between accounts is not supported. After switching accounts clear data in the extension and run another sync.
-
 MV has the following issues:
 
 - Legacy decks are not synced - scan your legacy decks to claim ownership!
-- Decks that are traded away won't be removed from stored data. Clear data in the extension to remove them.
 - Very rarely MV decks have invalid data and DoK or TCO will not accept them. Decks that return errors will be marked as such and skipped in future syncs. If the error is resolved then clear data in the extension and run a new sync.
 
 TCO has the following issues:
 
+- An import to TCO waits 5 minutes between decks because of its rate limit. 1000 decks take about 3 days.
 - Decks that require extra information such as Prophetic Visions will have default values set - delete and manually import the deck in TCO to set prophecies.
 - Decks from unsupported sets such as Crucible Clash will be skipped. Once the set is supported, clear data in the extension and run a new sync.
 
@@ -40,25 +39,32 @@ Download the extension from the [Chrome Web Store](https://chromewebstore.google
 
 ## Privacy and Permissions
 
-- Authentication for each site uses the existing browser sessions for each site.
-- Deck and authentication data is gathered from Master Vault, Decks of KeyForge, and The Crucible Online and stored locally in the extension.
-- Deck data is sent to Decks of KeyForge or The Crucible Online based on sync settings.
+- Authentication for each site uses the existing browser sessions for each site. The tokens stay in the extension. Amasser sends a token only to its own site.
+- keyforge.cards gets only the deck IDs, the notes and tags (if notes sync is on), the settings, and the account names and IDs of the mapping.
+- The keyforge.cards sign-in is a token that the keyforge.cards account page can revoke.
 - Data can be cleared by the user at any time or by uninstalling the extension.
-- Extension settings are synced across browsers by Google or Mozilla. This does not include deck or authentication data.
 
 ## Code structure
 
 - `manifest.json`: Metadata about the extension, including permissions and script entrypoints.
-- `bg*.ts`: Core logic that runs sync operations on a background service worker. Receives messages from content and popup scripts to trigger syncs or save auth tokens.
-- `content*.ts`: Scripts that run within each page. These send auth tokens from DoK and TOC and trigger syncs when loading MV or scanning decks.
-- `popup.ts`: Manages the popup UI, including triggering syncs and clearing data.
+- `src/bg.ts`: The service worker. It routes the messages of the popup and the content scripts, and starts the syncs.
+- `src/sync.ts`: The sync engine: one sync at a time, one AbortController, and the order of the work.
+- `src/store.ts`: The storage layout in `chrome.storage.local`, and the move from Amasser 1.
+- `src/sites/`: The API clients of Master Vault, DoK, TCO and keyforge.cards.
+- `src/content-*.ts`: Scripts that run within each page. They send the sign-in tokens of DoK and TCO, start syncs on Master Vault, and connect the settings page to the extension.
+- `src/popup.ts`: The popup.
+- `test/`: Tests with an in-memory storage and a fake fetch.
 
-## Contributing
+## Development
 
-- Open an issue in GitHub to discuss your feature or bug fix.
-- Fork the repository, create a feature branch, and make your changes.
-  - Run `npm install` and `npm run watch` to build the extension.
-- Test with both Chrome and Firefox.
-  - Load the unpacked extension in Chrome by navigating to `chrome://extensions`, enabling "Developer mode", clicking "Load unpacked", and loading the `amasser` directory.
-  - Load the unpacked extension in Firefox by navigating to `about:debugging#/runtime/this-firefox`, clicking "Load Temporary Add-on", and loading the `amasser` directory.
-- Submit a pull request.
+The project uses [Vite+](https://viteplus.dev) and pnpm (project-standards ADR 0008).
+
+```bash
+vp install
+vp run build   # bundles the scripts to dist/
+vp check       # format, lint and type checks
+vp test        # the tests
+vp run pack    # the zip for the browser stores
+```
+
+Load the unpacked extension in Chrome: open `chrome://extensions`, turn on "Developer mode", click "Load unpacked", and pick this directory. After a new build, click the reload button of the extension.

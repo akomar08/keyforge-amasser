@@ -23,10 +23,7 @@
         <section class="settings">
           <div class="setting-group">
             <label class="toggle" style="cursor: default">
-              <span
-                class="toggle-label"
-                style="display: inline-block; margin-left: 42px"
-              >
+              <span class="toggle-label" style="display: inline-block; margin-left: 42px">
                 Sync MV
               </span>
               <span class="toggle-user" id="mv-username"></span>
@@ -53,6 +50,15 @@
 
           <div class="setting-group">
             <label class="toggle">
+              <input type="checkbox" id="sync-kfc-toggle" />
+              <span class="toggle-slider"></span>
+              <span class="toggle-label">Sync keyforge.cards</span>
+              <span class="toggle-user" id="kfc-username"></span>
+            </label>
+          </div>
+
+          <div class="setting-group">
+            <label class="toggle">
               <input type="checkbox" id="sync-auto-toggle" />
               <span class="toggle-slider"></span>
               <span class="toggle-label">Sync automatically</span>
@@ -70,15 +76,28 @@
       </section>
 
       <section class="buttons">
-        <button id="sync-decks" class="button" disabled>Logging in...</button>
+        <button id="sync-decks" class="button">Sync Decks</button>
         <button id="clear-data" class="button">Clear Data</button>
       </section>
+
+      <section class="buttons">
+        <a
+          id="settings"
+          class="button"
+          href="https://amasser.keyforge.cards/settings"
+          target="_blank"
+          rel="noopener"
+          >Settings</a
+        >
+      </section>
+
+      <p class="status" id="status"></p>
 
       <section class="quotes">
         <label class="quote" id="quote">...</label>
       </section>
     </main>
 
-    <script src="../dist/popup.js" type="module"></script>
+    <script src="popup.js"></script>
   </body>
 </html>

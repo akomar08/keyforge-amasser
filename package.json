@@ -1,45 +1,31 @@
 {
-  "author": "David Mikalova",
-  "description": "Sync KeyForge decks from the Master Vault to Decks of KeyForge",
-  "devDependencies": {
-    "@types/chrome": "^0.0.246",
-    "@types/node": "^24.1.0",
-    "@types/webextension-polyfill": "^0.10.0",
-    "npm-watch": "^0.13.0",
-    "typescript": "^5.0.0"
-  },
-  "engines": {
-    "node": ">=16.0.0"
-  },
-  "keywords": [
-    "keyforge",
-    "browser-extension",
-    "chrome",
-    "firefox"
-  ],
-  "license": "Apache-2.0",
   "name": "keyforge-amasser",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Sync KeyForge decks from Master Vault to Decks of KeyForge, The Crucible Online and keyforge.cards",
+  "license": "Apache-2.0",
+  "author": "David Mikalova",
   "repository": {
     "type": "git",
     "url": "https://github.com/dmikalova/keyforge-amasser"
   },
+  "type": "module",
   "scripts": {
-    "build": "bash scripts/build.sh",
-    "clean": "rm -rf chrome dist firefox ./*.zip",
-    "generate-icons": "bash scripts/generate-icons.sh",
-    "pack": "bash scripts/pack.sh",
-    "watch": "npm-watch"
+    "build": "node scripts/build.ts",
+    "pack": "node scripts/build.ts --pack"
   },
-  "version": "1.0.9",
-  "watch": {
-    "build": {
-      "extensions": "css,html,png,ts,woff",
-      "patterns": [
-        "manifest.json",
-        "fonts",
-        "icons",
-        "src"
-      ]
+  "devDependencies": {
+    "@types/chrome": "^0.1.4",
+    "@types/node": "^24.1.0",
+    "typescript": "~7.0.2",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.29.0",
+      "onFail": "download"
     }
   }
 }

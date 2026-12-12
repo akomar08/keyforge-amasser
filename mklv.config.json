@@ -1,0 +1,25 @@
+{
+  "$schema": "https://raw.githubusercontent.com/dmikalova/project-standards/main/schema/mklv.config.schema.json",
+  "name": "keyforge-amasser",
+  "kind": "library",
+  "ignore": {
+    "git": ["/dist/", "/chrome/", "/firefox/", "*.zip", "coverage/"]
+  },
+  "tools": {
+    "pnpm": {
+      "catalog": {
+        "vite": "npm:@voidzero-dev/vite-plus-core@1.4.0",
+        "vite-plus": "1.4.0"
+      },
+      "overrides": {
+        "vite@*": "catalog:"
+      },
+      "peerDependencyRules": {
+        "allowAny": ["vite"],
+        "allowedVersions": {
+          "vite": "*"
+        }
+      }
+    }
+  }
+}

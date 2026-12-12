@@ -1,0 +1,103 @@
+/** A site that Amasser signs in to. */
+export type Site = "mv" | "dok" | "tco" | "kfc";
+
+/** A site that Amasser copies the Master Vault decks to. */
+export type Target = "dok" | "tco" | "kfc";
+
+export const targets: readonly Target[] = ["dok", "tco", "kfc"];
+
+export const siteNames: Record<Site, string> = {
+  mv: "Master Vault",
+  dok: "Decks of KeyForge",
+  tco: "The Crucible Online",
+  kfc: "keyforge.cards",
+};
+
+/**
+ * An account on a site. The token stays in the extension storage: never
+ * send it to another site (see AGENTS.md).
+ */
+export interface Account {
+  site: Site;
+  id: string;
+  username: string;
+  token: string;
+  signedOut: boolean;
+  seen: number;
+}
+
+/** An account without its token, for the popup and the settings page. */
+export interface AccountView {
+  site: Site;
+  id: string;
+  username: string;
+  signedOut: boolean;
+}
+
+/** The note precedence when a site keeps no edit time. */
+export type NotesWinner = "dok" | "kfc";
+
+export interface Settings {
+  /** Sync to each target. */
+  targets: Record<Target, boolean>;
+  /** Sync on a deck scan, each day, and on a Master Vault page load. */
+  auto: boolean;
+  /** Add links to the target sites on the Master Vault deck pages. */
+  links: { dok: boolean; kfc: boolean };
+  /** Remove a deck from the target when it leaves Master Vault. */
+  remove: Record<Target, boolean>;
+  /** Copy the notes and tags between Decks of KeyForge and keyforge.cards. */
+  notes: { sync: boolean; winner: NotesWinner };
+  /**
+   * The Master Vault accounts that each target account gets, by account
+   * key ("dok:123"). A target account with no entry gets all of them.
+   */
+  mapping: Record<string, string[]>;
+  /** The time of the last change, in ms since the epoch. */
+  updatedAt: number;
+}
+
+export type SyncState = "idle" | "running";
+
+export interface Status {
+  state: SyncState;
+  /** What the sync does now, for the popup. */
+  stage: string;
+  started: number;
+  /** The time of the last progress; a stale running status is a dead sync. */
+  heartbeat: number;
+  finished: number;
+  error: string;
+  /** The Master Vault deck count of all the accounts. */
+  decks: number;
+}
+
+/** A request to the service worker from the popup or the settings page. */
+export type Request =
+  | { type: "GET_STATE" }
+  | { type: "SET_SETTINGS"; settings: Settings }
+  | { type: "SYNC_START"; reason: SyncReason }
+  | { type: "SYNC_CANCEL" }
+  | { type: "REMOVE_ACCOUNT"; site: Site; id: string }
+  | { type: "CONNECT_KFC"; token: string }
+  | { type: "AUTH_DOK"; token: string }
+  | { type: "AUTH_TCO"; token: string };
+
+export type SyncReason = "button" | "alarm" | "scan" | "mv-page" | "settings";
+
+/** The state that the popup and the settings page show. */
+export interface State {
+  version: string;
+  settings: Settings;
+  accounts: AccountView[];
+  status: Status;
+}
+
+export const accountKey = (a: { site: Site; id: string }): string => `${a.site}:${a.id}`;
+
+export const view = (a: Account): AccountView => ({
+  site: a.site,
+  id: a.id,
+  username: a.username,
+  signedOut: a.signedOut,
+});

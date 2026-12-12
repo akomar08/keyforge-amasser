@@ -1,4 +1,8 @@
 {
+  "manifest_version": 3,
+  "name": "KeyForge Amasser",
+  "version": "2.0.0",
+  "description": "An unofficial browser extension that collects KeyForge decks from Master Vault and syncs them to DoK, TCO and keyforge.cards.",
   "action": {
     "default_icon": {
       "48": "icons/amasser-48.png",
@@ -9,8 +13,7 @@
     "default_title": "KeyForge Amasser"
   },
   "background": {
-    "service_worker": "dist/bg.js",
-    "type": "module"
+    "service_worker": "dist/bg.js"
   },
   "browser_specific_settings": {
     "gecko": {
@@ -18,27 +21,11 @@
       "strict_min_version": "112.0"
     }
   },
-  "commands": {
-    "Ctrl+I": {
-      "description": "Restart the extension",
-      "suggested_key": {
-        "default": "Ctrl+I",
-        "mac": "Command+I"
-      }
-    },
-    "Ctrl+J": {
-      "description": "Start demo mode",
-      "suggested_key": {
-        "default": "Ctrl+J",
-        "mac": "Command+J"
-      }
-    }
-  },
   "content_scripts": [
     {
       "all_frames": true,
       "js": ["dist/content-dok.js"],
-      "matches": ["https://decksofkeyforge.com/"],
+      "matches": ["https://decksofkeyforge.com/*", "https://www.decksofkeyforge.com/*"],
       "run_at": "document_idle"
     },
     {
@@ -49,31 +36,37 @@
     {
       "all_frames": true,
       "js": ["dist/content-tco.js"],
-      "matches": [
-        "https://thecrucible.online/*",
-        "https://*.thecrucible.online/*"
-      ],
+      "matches": ["https://thecrucible.online/*", "https://*.thecrucible.online/*"],
       "run_at": "document_idle"
+    },
+    {
+      "js": ["dist/content-amasser.js"],
+      "matches": ["https://amasser.keyforge.cards/*"],
+      "run_at": "document_start"
     }
   ],
-  "description": "An unofficial browser extension that collects KeyForge decks from MV and syncs them to DoK or TCO.",
   "host_permissions": [
     "https://*.decksofkeyforge.com/*",
+    "https://decksofkeyforge.com/*",
     "https://*.keyforgegame.com/*",
-    "https://*.thecrucible.online/*"
+    "https://*.thecrucible.online/*",
+    "https://thecrucible.online/*",
+    "https://login.keyforge.cards/*",
+    "https://decks.keyforge.cards/*"
   ],
   "icons": {
     "48": "icons/amasser-48.png",
     "96": "icons/amasser-96.png",
     "128": "icons/amasser-128.png"
   },
-  "manifest_version": 3,
-  "name": "KeyForge Amasser",
+  "options_ui": {
+    "page": "dist/options.html",
+    "open_in_tab": true
+  },
   "permissions": ["alarms", "cookies", "storage"],
-  "version": "1.0.9",
   "web_accessible_resources": [
     {
-      "resources": ["icons/dok.png"],
+      "resources": ["icons/dok.png", "icons/kfc.svg"],
       "matches": ["https://*.keyforgegame.com/*"]
     }
   ]
