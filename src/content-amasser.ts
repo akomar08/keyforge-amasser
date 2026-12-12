@@ -31,12 +31,24 @@ const isPageMessage = (v: unknown): v is PageMessage => {
 const isConnect = (r: unknown): boolean =>
   r !== null && typeof r === "object" && (r as { type?: unknown }).type === "CONNECT_KFC";
 
+const newToken = (): Promise<Response> =>
+  fetch(`${loginBase}/api/extension/token`, { method: "POST", credentials: "include" });
+
 /** Connect gets a new extension token and connects its account. */
 const connect = async (): Promise<unknown> => {
-  const r = await fetch(`${loginBase}/api/extension/token`, {
-    method: "POST",
-    credentials: "include",
-  });
+  let r = await newToken();
+  if (r.status === 401) {
+    // The session cookie lives 15 minutes: renew it once with the refresh cookie.
+    const body = (await r.json().catch(() => ({}))) as { error?: unknown };
+    if (body.error !== "expired") {
+      return { error: "signed_out" };
+    }
+    const renew = await fetch(`${loginBase}/refresh`, { method: "POST", credentials: "include" });
+    if (!renew.ok) {
+      return { error: "signed_out" };
+    }
+    r = await newToken();
+  }
   if (r.status === 401) {
     return { error: "signed_out" };
   }
