@@ -77,7 +77,8 @@ export class FakeFetch {
     for (const h of this.handlers) {
       const a = h(c);
       if (a !== undefined) {
-        const body = a.json === undefined ? "" : JSON.stringify(a.json);
+        // A 204 must have a null body.
+        const body = a.json === undefined ? null : JSON.stringify(a.json);
         return Promise.resolve(new Response(body, { status: a.status ?? 200 }));
       }
     }

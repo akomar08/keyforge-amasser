@@ -1,10 +1,13 @@
-import { arr, call, type Fetch, obj, str } from "../http.ts";
+import { arr, call, type Fetch, HttpError, obj, sleep, str } from "../http.ts";
 import { normalize } from "../settings.ts";
 import type { Settings } from "../types.ts";
 
 export const loginBase = "https://login.keyforge.cards";
 export const decksBase = "https://decks.keyforge.cards";
 export const amasserBase = "https://amasser.keyforge.cards";
+
+/** The most tries of a keyforge.cards call that gets a 429. */
+const kfcRetries = 6;
 
 export interface KfcUser {
   id: string;
@@ -30,10 +33,12 @@ export class Kfc {
 
   private readonly f: Fetch;
   private readonly now: () => number;
+  private readonly retryMs: number;
 
-  constructor(f: Fetch, now: () => number = Date.now) {
+  constructor(f: Fetch, now: () => number = Date.now, retryMs = 5000) {
     this.f = f;
     this.now = now;
+    this.retryMs = retryMs;
   }
 
   /** Connect checks a new refresh token and returns its user. */
@@ -76,16 +81,36 @@ export class Kfc {
     path: string,
     signal?: AbortSignal,
     body?: unknown,
-  ) {
-    const token = await this.token(refresh, signal);
-    return call(this.f, `${decksBase}${path}`, {
-      method,
-      headers: {
-        accept: "application/json",
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-      },
-      body: body === undefined ? null : JSON.stringify(body),
+  ): Promise<unknown> {
+    for (let attempt = 1; ; attempt++) {
+      const token = await this.token(refresh, signal);
+      try {
+        return await call(this.f, `${decksBase}${path}`, {
+          method,
+          headers: {
+            accept: "application/json",
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+          },
+          body: body === undefined ? null : JSON.stringify(body),
+          signal: signal ?? null,
+        });
+      } catch (e) {
+        // decks.keyforge.cards allows 60 writes a minute after a burst of 30.
+        if (!(e instanceof HttpError) || e.status !== 429 || attempt >= kfcRetries) {
+          throw e;
+        }
+        await sleep(this.retryMs * attempt, signal);
+      }
+    }
+  }
+
+  /** Revoke ends the session of a refresh token on login.keyforge.cards. */
+  async revoke(refresh: string, signal?: AbortSignal): Promise<void> {
+    this.access = null;
+    await call(this.f, `${loginBase}/api/extension/revoke`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${refresh}` },
       signal: signal ?? null,
     });
   }

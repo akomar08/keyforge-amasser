@@ -5,7 +5,8 @@ import { mergeNote, mergeTags } from "../src/merge.ts";
 import { defaults, fromV1, newer, normalize, sources } from "../src/settings.ts";
 import { legacy, Store } from "../src/store.ts";
 import { kfcTag } from "../src/sync.ts";
-import { MemoryKV } from "./fakes.ts";
+import { Kfc } from "../src/sites/kfc.ts";
+import { FakeFetch, MemoryKV } from "./fakes.ts";
 
 describe("settings", () => {
   it("fills the gaps with defaults", () => {
@@ -110,5 +111,39 @@ describe("sleep", () => {
     const p = sleep(10_000, c.signal);
     c.abort(new Error("stop"));
     await expect(p).rejects.toThrow("stop");
+  });
+});
+
+describe("Kfc", () => {
+  const access = (net: FakeFetch) =>
+    net.on("POST", "https://login.keyforge.cards/api/extension/access", () => ({
+      json: { token: "jwt", expiresIn: 900, user: { id: "u", name: "Ada", username: "ada" } },
+    }));
+
+  it("retries a 429 of decks.keyforge.cards", async () => {
+    const net = access(new FakeFetch());
+    let n = 0;
+    net.on("POST", "https://decks.keyforge.cards/api/amasser/mine", () =>
+      ++n < 3 ? { status: 429, json: { error: "too_many" } } : { status: 204 },
+    );
+    await new Kfc(net.fetch, Date.now, 1).mine("refresh", ["a"]);
+    expect(n).toBe(3);
+    expect(
+      net.calls.filter((c) => c.url.endsWith("/mine")).every((c) => c.auth === "Bearer jwt"),
+    ).toBe(true);
+  });
+
+  it("gives up after 6 tries", async () => {
+    const net = access(new FakeFetch());
+    net.on("POST", "https://decks.keyforge.cards/api/amasser/mine", () => ({ status: 429 }));
+    await expect(new Kfc(net.fetch, Date.now, 1).mine("refresh", ["a"])).rejects.toThrow("429");
+    expect(net.calls.filter((c) => c.url.endsWith("/mine"))).toHaveLength(6);
+  });
+
+  it("revokes with the refresh token", async () => {
+    const net = new FakeFetch();
+    net.on("POST", "https://login.keyforge.cards/api/extension/revoke", () => ({ status: 204 }));
+    await new Kfc(net.fetch).revoke("refresh");
+    expect(net.calls[0]?.auth).toBe("Bearer refresh");
   });
 });

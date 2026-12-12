@@ -191,12 +191,23 @@ const handle = async (r: Request): Promise<unknown> => {
     case "SYNC_CANCEL":
       engine.cancel();
       return { cancelled: true };
-    case "REMOVE_ACCOUNT":
+    case "REMOVE_ACCOUNT": {
+      if (r.site === "kfc") {
+        const a = (await store.accounts("kfc")).find((x) => x.id === r.id);
+        if (a !== undefined) {
+          // A failed revoke still forgets the token. The account page can end the session.
+          await kfc.revoke(a.token).catch(() => {});
+        }
+      }
       await store.removeAccount(r.site, r.id);
       return state();
+    }
     case "CONNECT_KFC": {
       const u = await kfc.connect(r.token);
       for (const a of await store.accounts("kfc")) {
+        if (a.id !== u.id || a.token !== r.token) {
+          await kfc.revoke(a.token).catch(() => {});
+        }
         if (a.id !== u.id) {
           await store.removeAccount("kfc", a.id);
         }
