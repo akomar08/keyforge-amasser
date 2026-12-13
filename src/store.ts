@@ -39,6 +39,8 @@ const record = <T>(v: unknown): Record<string, T> =>
  */
 export class Store {
   private readonly kv: KV;
+  /** The last account write: each write waits for it, so none is lost. */
+  private accountWrite: Promise<unknown> = Promise.resolve();
 
   constructor(kv: KV) {
     this.kv = kv;
@@ -59,16 +61,30 @@ export class Store {
     return site === undefined ? all : all.filter((a) => a.site === site);
   }
 
+  /**
+   * Accounts change one at a time. A sign-in during a sync would else read
+   * the list at the same time as the sync and lose one of the two writes.
+   */
+  private editAccounts<T>(f: () => Promise<T>): Promise<T> {
+    const run = this.accountWrite.then(f, f);
+    this.accountWrite = run.catch(() => {});
+    return run;
+  }
+
   /** PutAccount adds or replaces the account with the same site and ID. */
-  async putAccount(a: Account): Promise<void> {
-    const all = (await this.accounts()).filter((x) => !(x.site === a.site && x.id === a.id));
-    all.push(a);
-    await this.kv.set({ accounts: all });
+  putAccount(a: Account): Promise<void> {
+    return this.editAccounts(async () => {
+      const all = (await this.accounts()).filter((x) => !(x.site === a.site && x.id === a.id));
+      all.push(a);
+      await this.kv.set({ accounts: all });
+    });
   }
 
   async removeAccount(site: Site, id: string): Promise<void> {
-    const all = (await this.accounts()).filter((x) => !(x.site === site && x.id === id));
-    await this.kv.set({ accounts: all });
+    await this.editAccounts(async () => {
+      const all = (await this.accounts()).filter((x) => !(x.site === site && x.id === id));
+      await this.kv.set({ accounts: all });
+    });
     const keys =
       site === "mv"
         ? [`decks.mv.${id}`, `gone.mv.${id}`, `meta.transfer.${id}`]
@@ -76,11 +92,19 @@ export class Store {
     await this.kv.remove(keys);
   }
 
-  async signOut(site: Site, id: string): Promise<void> {
-    const a = (await this.accounts(site)).find((x) => x.id === id);
-    if (a !== undefined && !a.signedOut) {
-      await this.putAccount({ ...a, signedOut: true });
-    }
+  /**
+   * SignOut marks the account as signed out, if it still has the token that
+   * failed. A new sign-in during the sync keeps its new token.
+   */
+  signOut(site: Site, id: string, token: string): Promise<void> {
+    return this.editAccounts(async () => {
+      const all = await this.accounts();
+      const a = all.find((x) => x.site === site && x.id === id);
+      if (a !== undefined && !a.signedOut && a.token === token) {
+        a.signedOut = true;
+        await this.kv.set({ accounts: all });
+      }
+    });
   }
 
   async status(): Promise<Status> {

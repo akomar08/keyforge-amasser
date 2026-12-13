@@ -55,6 +55,9 @@ export class Kfc {
       await call(this.f, `${loginBase}/api/extension/access`, {
         method: "POST",
         headers: { accept: "application/json", authorization: `Bearer ${refresh}` },
+        // A token call never sends the login cookie: login refuses a
+        // cross-site request with both a token and the cookie.
+        credentials: "omit",
         signal: signal ?? null,
       }),
     );
@@ -93,6 +96,7 @@ export class Kfc {
             "content-type": "application/json",
           },
           body: body === undefined ? null : JSON.stringify(body),
+          credentials: "omit",
           signal: signal ?? null,
         });
       } catch (e) {
@@ -111,6 +115,7 @@ export class Kfc {
     await call(this.f, `${loginBase}/api/extension/revoke`, {
       method: "POST",
       headers: { authorization: `Bearer ${refresh}` },
+      credentials: "omit",
       signal: signal ?? null,
     });
   }

@@ -151,6 +151,39 @@ describe("the sync", () => {
     await r.engine.wait();
   });
 
+  it("runs a sync again after a sign-in during a sync", async () => {
+    const r = rig();
+    mvUser(r);
+    mvDecks(r.net, "u1", () => deckIds(3));
+    await withSettings(r, () => {});
+    r.engine.start("button");
+    r.engine.again("signin");
+    await r.engine.wait();
+    expect(r.engine.busy()).toBe(true);
+    await r.engine.wait();
+    expect(r.engine.busy()).toBe(false);
+  });
+
+  it("keeps a new token that came during a failed sync", async () => {
+    const r = rig();
+    const a: Account = {
+      site: "tco",
+      id: "t1",
+      username: "ada",
+      token: "old",
+      signedOut: false,
+      seen: 0,
+    };
+    await r.store.putAccount(a);
+    await Promise.all([
+      r.store.putAccount({ ...a, token: "new" }),
+      r.store.signOut("tco", "t1", "old"),
+    ]);
+    const [got] = await r.store.accounts("tco");
+    expect(got?.token).toBe("new");
+    expect(got?.signedOut).toBe(false);
+  });
+
   it("cancels", async () => {
     const r = rig();
     mvUser(r);
@@ -359,6 +392,7 @@ describe("notes", () => {
     const r = rig();
     await withSettings(r, (s) => {
       s.notes.sync = true;
+      s.notes.tags = true;
       s.notes.winner = "kfc";
     });
     await r.store.putAccount(account({ site: "dok", id: "amy" }));

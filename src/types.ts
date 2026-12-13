@@ -46,8 +46,11 @@ export interface Settings {
   links: { dok: boolean; kfc: boolean };
   /** Remove a deck from the target when it leaves Master Vault. */
   remove: Record<Target, boolean>;
-  /** Copy the notes and tags between Decks of KeyForge and keyforge.cards. */
-  notes: { sync: boolean; winner: NotesWinner };
+  /**
+   * Copy the notes (sync) and the tags (tags) between Decks of KeyForge and
+   * keyforge.cards. winner picks the note when both changed.
+   */
+  notes: { sync: boolean; tags: boolean; winner: NotesWinner };
   /**
    * The Master Vault accounts that each target account gets, by account
    * key ("dok:123"). A target account with no entry gets all of them.
@@ -83,7 +86,7 @@ export type Request =
   | { type: "AUTH_DOK"; token: string }
   | { type: "AUTH_TCO"; token: string };
 
-export type SyncReason = "button" | "alarm" | "scan" | "mv-page" | "settings";
+export type SyncReason = "button" | "alarm" | "scan" | "mv-page" | "settings" | "signin";
 
 /** The state that the popup and the settings page show. */
 export interface State {

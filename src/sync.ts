@@ -94,6 +94,8 @@ interface NoteBase {
 export class Engine {
   private running: Promise<void> | null = null;
   private ctrl: AbortController | null = null;
+  /** The reason of a sync to run when the current one ends. */
+  private queued: SyncReason | null = null;
   private errors: string[] = [];
 
   private readonly d: Deps;
@@ -118,8 +120,23 @@ export class Engine {
     this.running = this.sync(ctrl.signal, reason).finally(() => {
       this.running = null;
       this.ctrl = null;
+      const next = this.queued;
+      this.queued = null;
+      if (next !== null) {
+        this.start(next);
+      }
     });
     return true;
+  }
+
+  /**
+   * Again starts a sync now, or after the current one ends. A sign-in
+   * during a sync uses it: the running sync read the accounts at its start.
+   */
+  again(reason: SyncReason): void {
+    if (!this.start(reason)) {
+      this.queued = reason;
+    }
   }
 
   /** Wait returns when the current sync ends. */
@@ -176,7 +193,7 @@ export class Engine {
           await this.each(a, signal, () => this.target(t, a, settings, signal));
         }
       }
-      if (settings.notes.sync) {
+      if (settings.notes.sync || settings.notes.tags) {
         await this.notesSync(settings, signal);
       }
     } catch (e) {
@@ -201,7 +218,7 @@ export class Engine {
         throw e;
       }
       if (e instanceof AuthError) {
-        await this.d.store.signOut(a.site, a.id);
+        await this.d.store.signOut(a.site, a.id, a.token);
         this.errors.push(`${siteNames[a.site]} ${a.username}: sign in again`);
         return;
       }
@@ -519,7 +536,7 @@ export class Engine {
       }
     } catch (e) {
       if (e instanceof AuthError) {
-        await store.signOut("kfc", a.id);
+        await store.signOut("kfc", a.id, a.token);
         this.errors.push(`${siteNames.kfc} ${a.username}: sign in again`);
         return;
       }
@@ -528,9 +545,9 @@ export class Engine {
   }
 
   /**
-   * NotesSync copies the notes and tags between the first DoK account and
-   * the keyforge.cards account, for the decks on both sites. DoK tags need
-   * a DoK Patreon tier: without it, the tags stay as they are.
+   * NotesSync copies the notes, the tags, or both between the first DoK
+   * account and the keyforge.cards account, for the decks on both sites. DoK
+   * tags need a DoK Patreon tier: without it, the tags stay as they are.
    */
   private async notesSync(settings: Settings, signal: AbortSignal): Promise<void> {
     const { store, dok, kfc } = this.d;
@@ -549,8 +566,9 @@ export class Engine {
     }
     const byDok = new Map(Object.entries(dokIds).map(([kf, d]) => [d, kf]));
 
+    const copyNotes = settings.notes.sync;
     const dokNotes = new Map<string, string>();
-    for (const n of await dok.notes(da.token, signal)) {
+    for (const n of copyNotes ? await dok.notes(da.token, signal) : []) {
       const kf = byDok.get(n.dokId);
       if (kf !== undefined) {
         dokNotes.set(kf, n.notes);
@@ -558,24 +576,25 @@ export class Engine {
     }
     let tagNames: Record<string, string> | null = null;
     const dokTags = new Map<string, string[]>();
-    try {
-      tagNames = await dok.tags(da.token, signal);
-      const deckTags = await dok.deckTags(da.token, signal);
-      for (const [dokId, tagIds] of Object.entries(deckTags)) {
-        const kf = byDok.get(dokId);
-        if (kf !== undefined) {
-          dokTags.set(
-            kf,
-            tagIds.map((t) => kfcTag(tagNames?.[t] ?? "")).filter((t) => t !== ""),
-          );
+    if (settings.notes.tags)
+      try {
+        tagNames = await dok.tags(da.token, signal);
+        const deckTags = await dok.deckTags(da.token, signal);
+        for (const [dokId, tagIds] of Object.entries(deckTags)) {
+          const kf = byDok.get(dokId);
+          if (kf !== undefined) {
+            dokTags.set(
+              kf,
+              tagIds.map((t) => kfcTag(tagNames?.[t] ?? "")).filter((t) => t !== ""),
+            );
+          }
         }
+      } catch (e) {
+        if (!(e instanceof AuthError)) {
+          throw e;
+        }
+        tagNames = null;
       }
-    } catch (e) {
-      if (!(e instanceof AuthError)) {
-        throw e;
-      }
-      tagNames = null;
-    }
     const kfcDecks = new Map((await kfc.notes(ka.token, signal)).map((d) => [d.id, d]));
     const ids = new Set([
       ...dokNotes.keys(),
@@ -593,10 +612,10 @@ export class Engine {
       const b = base[id] ?? { note: "", tags: [] };
       const dn = dokNotes.get(id) ?? "";
       const kd = kfcDecks.get(id) ?? { id, note: "", tags: [] };
-      const note = mergeNote(b.note, dn, kd.note, settings.notes.winner);
+      const note = copyNotes ? mergeNote(b.note, dn, kd.note, settings.notes.winner) : kd.note;
       const dt = (dokTags.get(id) ?? []).sort();
       const tags = tagNames === null ? kd.tags : mergeTags(b.tags, dt, kd.tags);
-      if (note !== dn) {
+      if (copyNotes && note !== dn) {
         await dok.setNotes(da.token, dokId, note, signal);
       }
       if (tagNames !== null) {
@@ -618,7 +637,7 @@ export class Engine {
       if (note !== kd.note || tags.join(" ") !== [...kd.tags].sort().join(" ")) {
         push.push({ id, note, tags });
       }
-      base[id] = { note, tags };
+      base[id] = { note: copyNotes ? note : b.note, tags: tagNames === null ? b.tags : tags };
     }
     for (let i = 0; i < push.length; i += 200) {
       await kfc.setNotes(ka.token, push.slice(i, i + 200), signal);

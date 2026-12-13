@@ -16,9 +16,14 @@ describe("settings", () => {
       mapping: { "kfc:1": ["u1", 5] },
     });
     expect(s.targets).toEqual({ dok: true, tco: true, kfc: false });
-    expect(s.notes).toEqual({ sync: false, winner: "dok" });
+    expect(s.notes).toEqual({ sync: false, tags: false, winner: "dok" });
     expect(s.mapping).toEqual({ "kfc:1": ["u1"] });
     expect(s.remove).toEqual({ dok: false, tco: false, kfc: false });
+  });
+
+  it("copies the tags of older settings that copied the notes", () => {
+    expect(normalize({ notes: { sync: true } }).notes.tags).toBe(true);
+    expect(normalize({ notes: { sync: true, tags: false } }).notes.tags).toBe(false);
   });
 
   it("reads the settings of Amasser 1", () => {
@@ -131,6 +136,8 @@ describe("Kfc", () => {
     expect(
       net.calls.filter((c) => c.url.endsWith("/mine")).every((c) => c.auth === "Bearer jwt"),
     ).toBe(true);
+    // login refuses a token call that also carries its cookie.
+    expect(net.calls.every((c) => c.credentials === "omit")).toBe(true);
   });
 
   it("gives up after 6 tries", async () => {

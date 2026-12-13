@@ -43,6 +43,7 @@ export interface Call {
   url: string;
   body: unknown;
   auth: string;
+  credentials: string;
 }
 
 export type Handler = (c: Call) => { status?: number; json?: unknown } | undefined;
@@ -72,6 +73,7 @@ export class FakeFetch {
       url,
       body: typeof raw === "string" ? (JSON.parse(raw) as unknown) : null,
       auth: headers["authorization"] ?? "",
+      credentials: init?.credentials ?? "",
     };
     this.calls.push(c);
     for (const h of this.handlers) {

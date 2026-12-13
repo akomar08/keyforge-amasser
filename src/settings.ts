@@ -6,7 +6,7 @@ export const defaults = (): Settings => ({
   auto: false,
   links: { dok: false, kfc: false },
   remove: { dok: false, tco: false, kfc: false },
-  notes: { sync: false, winner: "kfc" },
+  notes: { sync: false, tags: false, winner: "kfc" },
   mapping: {},
   updatedAt: 0,
 });
@@ -38,7 +38,12 @@ export const normalize = (v: unknown): Settings => {
     auto: bool(s["auto"], d.auto),
     links: { dok: bool(l["dok"], d.links.dok), kfc: bool(l["kfc"], d.links.kfc) },
     remove: pick(r, d.remove),
-    notes: { sync: bool(n["sync"], d.notes.sync), winner },
+    // Settings from before the tags setting copied the tags with the notes.
+    notes: {
+      sync: bool(n["sync"], d.notes.sync),
+      tags: bool(n["tags"], bool(n["sync"], d.notes.tags)),
+      winner,
+    },
     mapping,
     updatedAt: typeof s["updatedAt"] === "number" ? s["updatedAt"] : 0,
   };

@@ -6,7 +6,7 @@ import { Mv, mvBase } from "./sites/mv.ts";
 import { Tco } from "./sites/tco.ts";
 import { type KV, Store } from "./store.ts";
 import { Engine, pace } from "./sync.ts";
-import { type Request, type State, type SyncReason, view } from "./types.ts";
+import { type Account, type Request, type State, type SyncReason, view } from "./types.ts";
 
 const icons = [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330].map(
   (d) => `icons/amasser-128-${d}.png`,
@@ -67,9 +67,23 @@ const updateAlarm = async (): Promise<void> => {
   }
 };
 
+/**
+ * SignedIn keeps the account of a sign-in. A new or renewed account during
+ * a sync gets a sync after it, because the sync read the accounts at its
+ * start.
+ */
+const signedIn = async (a: Account): Promise<void> => {
+  const old = (await store.accounts(a.site)).find((x) => x.id === a.id);
+  await store.putAccount(a);
+  await store.adoptLegacy(a.site, a.id);
+  if ((old === undefined || old.signedOut) && engine.busy()) {
+    engine.again("signin");
+  }
+};
+
 const authDok = async (token: string): Promise<void> => {
   const u = await dok.whoami(token);
-  await store.putAccount({
+  await signedIn({
     site: "dok",
     id: u.id,
     username: u.username,
@@ -77,12 +91,11 @@ const authDok = async (token: string): Promise<void> => {
     signedOut: false,
     seen: Date.now(),
   });
-  await store.adoptLegacy("dok", u.id);
 };
 
 const authTco = async (token: string): Promise<void> => {
   const u = await tco.access(token);
-  await store.putAccount({
+  await signedIn({
     site: "tco",
     id: u.id,
     username: u.username,
@@ -90,7 +103,6 @@ const authTco = async (token: string): Promise<void> => {
     signedOut: false,
     seen: Date.now(),
   });
-  await store.adoptLegacy("tco", u.id);
 };
 
 /**
