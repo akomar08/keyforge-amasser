@@ -32,6 +32,8 @@ export interface AccountView {
   id: string;
   username: string;
   signedOut: boolean;
+  /** The count of decks that a target account has from the sync. */
+  synced?: number | undefined;
 }
 
 /** The note precedence when a site keeps no edit time. */

@@ -67,14 +67,19 @@ window.addEventListener("message", (e: MessageEvent<unknown>) => {
     return;
   }
   const { id, request } = e.data;
-  const answer = isConnect(request) ? connect() : chrome.runtime.sendMessage(request);
+  // After an update of the extension, this old script has no extension: the
+  // call throws "Extension context invalidated".
+  const answer = (async () =>
+    isConnect(request) ? connect() : chrome.runtime.sendMessage(request))();
   answer.then(
     (result: unknown) => window.postMessage({ source: "amasser-ext", id, result }, location.origin),
-    (err: unknown) =>
-      window.postMessage(
-        { source: "amasser-ext", id, result: { error: String(err) } },
-        location.origin,
-      ),
+    (err: unknown) => {
+      const text = String(err);
+      const error = text.includes("context invalidated")
+        ? "Amasser was updated. Reload this page."
+        : text;
+      window.postMessage({ source: "amasser-ext", id, result: { error } }, location.origin);
+    },
   );
 });
 

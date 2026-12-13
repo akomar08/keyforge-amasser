@@ -164,6 +164,18 @@ describe("the sync", () => {
     expect(r.engine.busy()).toBe(false);
   });
 
+  it("drops a queued sync on cancel", async () => {
+    const r = rig();
+    mvUser(r);
+    mvDecks(r.net, "u1", () => deckIds(3));
+    await withSettings(r, () => {});
+    r.engine.start("button");
+    r.engine.again("signin");
+    r.engine.cancel();
+    await r.engine.wait();
+    expect(r.engine.busy()).toBe(false);
+  });
+
   it("keeps a new token that came during a failed sync", async () => {
     const r = rig();
     const a: Account = {

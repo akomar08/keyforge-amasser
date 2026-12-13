@@ -13,12 +13,6 @@
   src: url("../fonts/TeutonFett-Regular.woff") format("woff");
 }
 
-@property --count {
-  inherits: true;
-  initial-value: 0deg;
-  syntax: "<angle>";
-}
-
 * {
   box-sizing: border-box;
   margin: 0;
@@ -27,7 +21,7 @@
 
 body {
   background: linear-gradient(
-    calc(var(--gradient-angle-body, 0deg) + var(--count, 0deg)),
+    var(--gradient-angle-body, 0deg),
     var(--color-pink) 0%,
     var(--color-purple) 100%
   );
@@ -44,7 +38,7 @@ body {
 main {
   align-items: center;
   background: linear-gradient(
-    calc(var(--gradient-angle-main, 222deg) - var(--count, 0deg)),
+    var(--gradient-angle-main, 222deg),
     var(--color-pink) 0%,
     var(--color-purple) 100%
   );
@@ -233,24 +227,8 @@ a.button {
   filter: drop-shadow(0 0 3px var(--color-black));
 }
 
-/* The two gradients turn at one even speed, the page one way and the
-   panel the other way. The registered --count property lets the animation
-   move it smoothly. */
-@keyframes spin {
-  to {
-    --count: 360deg;
-  }
-}
-
-body {
-  animation: spin 20s linear infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  body {
-    animation: none;
-  }
-}
+/* popup.ts turns the two gradients: they follow the mouse, and spin while
+   a sync runs, the page one way and the panel the other way. */
 
 .toggle-user a {
   color: var(--color-yellow);

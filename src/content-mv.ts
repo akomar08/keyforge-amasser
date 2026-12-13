@@ -98,9 +98,10 @@ const rowLinks = (site: LinkSite): void => {
     if (id === null || name === null) {
       continue;
     }
+    // A badge of an older version can be in the house list: move it.
     const old = row.querySelector<HTMLAnchorElement>(`.${site.cls}`);
     if (old !== null) {
-      if (old.href === site.url(id)) {
+      if (old.href === site.url(id) && old.parentElement === name) {
         continue;
       }
       old.remove();

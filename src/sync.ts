@@ -145,6 +145,7 @@ export class Engine {
   }
 
   cancel(): void {
+    this.queued = null;
     this.ctrl?.abort(new Error("Cancelled"));
   }
 

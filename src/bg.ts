@@ -1,15 +1,28 @@
 import { type Fetch, sleep } from "./http.ts";
+import { dokBase } from "./sites/dok.ts";
 import { normalize } from "./settings.ts";
 import { Dok } from "./sites/dok.ts";
 import { amasserBase, Kfc } from "./sites/kfc.ts";
 import { Mv, mvBase } from "./sites/mv.ts";
-import { Tco } from "./sites/tco.ts";
+import { Tco, tcoBase } from "./sites/tco.ts";
 import { type KV, Store } from "./store.ts";
 import { Engine, pace } from "./sync.ts";
-import { type Account, type Request, type State, type SyncReason, view } from "./types.ts";
+import {
+  type Account,
+  type Request,
+  type Settings,
+  type Site,
+  type State,
+  type SyncReason,
+  type Target,
+  targets,
+  view,
+} from "./types.ts";
 
+// The paths start at the extension root: the worker is dist/bg.js, and a
+// relative path would resolve under dist/.
 const icons = [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330].map(
-  (d) => `icons/amasser-128-${d}.png`,
+  (d) => `/icons/amasser-128-${d}.png`,
 );
 let spin: ReturnType<typeof setInterval> | null = null;
 
@@ -19,12 +32,12 @@ const spinIcon = (on: boolean): void => {
     let i = 0;
     spin = setInterval(() => {
       i = (i + 1) % icons.length;
-      void chrome.action.setIcon({ path: icons[i] ?? "icons/amasser-128.png" });
+      chrome.action.setIcon({ path: icons[i] ?? "/icons/amasser-128.png" }).catch(() => {});
     }, 500);
   } else if (!on && spin !== null) {
     clearInterval(spin);
     spin = null;
-    void chrome.action.setIcon({ path: "icons/amasser-128-0.png" });
+    chrome.action.setIcon({ path: "/icons/amasser-128-0.png" }).catch(() => {});
   }
 };
 
@@ -76,6 +89,7 @@ const signedIn = async (a: Account): Promise<void> => {
   const old = (await store.accounts(a.site)).find((x) => x.id === a.id);
   await store.putAccount(a);
   await store.adoptLegacy(a.site, a.id);
+  waiters.get(a.site)?.();
   if ((old === undefined || old.signedOut) && engine.busy()) {
     engine.again("signin");
   }
@@ -126,10 +140,66 @@ const init = async (): Promise<void> => {
 
 const ready = init();
 
+/** Waiters resolve when a sign-in of their site arrives. */
+const waiters = new Map<Site, () => void>();
+
+/** A background sign-in tab of a site opens at most once in this time. */
+const tabEveryMs = 10 * 60_000;
+
+/** A background sign-in tab closes after this time without a sign-in. */
+const tabWaitMs = 20_000;
+
+/**
+ * SignInTab opens the site in a background tab, so its content script can
+ * read the sign-in of the browser, and closes the tab after the sign-in.
+ * DoK and TCO keep the sign-in in the page storage, which the worker
+ * cannot read.
+ */
+const signInTab = async (site: "dok" | "tco", url: string): Promise<void> => {
+  const key = `signInTab.${site}`;
+  const last = (await store.meta<number>(key)) ?? 0;
+  if (Date.now() - last < tabEveryMs) {
+    return;
+  }
+  await store.setMeta(key, Date.now());
+  const signed = new Promise<void>((resolve) => waiters.set(site, resolve));
+  const tab = await chrome.tabs.create({ url, active: false });
+  await Promise.race([signed, sleep(tabWaitMs)]);
+  waiters.delete(site);
+  if (tab.id !== undefined) {
+    await chrome.tabs.remove(tab.id).catch(() => {});
+  }
+};
+
+/** Needs tells if a sync uses the site but has no live account for it. */
+const needs = async (site: "dok" | "tco", s: Settings): Promise<boolean> => {
+  const used = site === "dok" ? s.targets.dok || s.notes.sync || s.notes.tags : s.targets.tco;
+  return used && !(await store.accounts(site)).some((a) => !a.signedOut);
+};
+
+/** SignInTabs gets the missing DoK and TCO sign-ins before a sync. */
+const signInTabs = async (s: Settings): Promise<void> => {
+  const urls = { dok: `${dokBase}/my-decks`, tco: `${tcoBase}/decks` } as const;
+  await Promise.all(
+    (["dok", "tco"] as const).map(async (site) => {
+      if (await needs(site, s)) {
+        await signInTab(site, urls[site]).catch(() => {});
+      }
+    }),
+  );
+};
+
+const isTarget = (s: Site): s is Target => (targets as readonly Site[]).includes(s);
+
+const synced = async (a: Account): Promise<number | undefined> =>
+  isTarget(a.site) ? Object.keys(await store.done(a.site, a.id)).length : undefined;
+
 const state = async (): Promise<State> => ({
   version: chrome.runtime.getManifest().version,
   settings: await store.settings(),
-  accounts: (await store.accounts()).map(view),
+  accounts: await Promise.all(
+    (await store.accounts()).map(async (a) => ({ ...view(a), synced: await synced(a) })),
+  ),
   status: await store.status(),
 });
 
@@ -145,6 +215,10 @@ const start = async (reason: SyncReason): Promise<boolean> => {
     }
     await store.setMeta("auto", Date.now());
   }
+  if (engine.busy()) {
+    return false;
+  }
+  await signInTabs(settings);
   return engine.start(reason);
 };
 
@@ -200,9 +274,17 @@ const handle = async (r: Request): Promise<unknown> => {
     }
     case "SYNC_START":
       return { started: await start(r.reason) };
-    case "SYNC_CANCEL":
-      engine.cancel();
+    case "SYNC_CANCEL": {
+      if (engine.busy()) {
+        engine.cancel();
+        return { cancelled: true };
+      }
+      // A stopped service worker can leave a running status with no sync.
+      const s = await store.setStatus({ state: "idle", stage: "", error: "Cancelled" });
+      chrome.runtime.sendMessage({ type: "STATUS", status: s }).catch(() => {});
+      spinIcon(false);
       return { cancelled: true };
+    }
     case "REMOVE_ACCOUNT": {
       if (r.site === "kfc") {
         const a = (await store.accounts("kfc")).find((x) => x.id === r.id);

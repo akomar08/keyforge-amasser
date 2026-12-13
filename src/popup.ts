@@ -40,6 +40,38 @@ const send = <T>(r: Request): Promise<T> => chrome.runtime.sendMessage(r) as Pro
 const el = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
 let state: State | null = null;
+
+/** Turning is true while a sync runs: the gradients spin. */
+let turning = false;
+
+/** Spin is the turn of the sync in degrees per second. */
+const spinSpeed = 120;
+
+const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** The mouse angle follows the pointer around the middle of the popup, with easing. */
+const mouse = { target: 0, now: 0 };
+let spun = 0;
+let lastFrame = 0;
+
+/**
+ * Turn moves the two gradients each frame: the page with the mouse and the
+ * spin, and the panel the other way.
+ */
+const turn = (t: number): void => {
+  const dt = lastFrame === 0 ? 0 : Math.min(t - lastFrame, 100) / 1000;
+  lastFrame = t;
+  if (turning && !still) {
+    spun = (spun + spinSpeed * dt) % 360;
+  }
+  // Ease along the shorter way round, so the angle never jumps at 180.
+  const gap = ((mouse.target - mouse.now + 540) % 360) - 180;
+  mouse.now += gap * Math.min(1, dt * 6);
+  const a = mouse.now + spun;
+  document.body.style.setProperty("--gradient-angle-body", `${a}deg`);
+  document.querySelector("main")?.style.setProperty("--gradient-angle-main", `${222 - a}deg`);
+  requestAnimationFrame(turn);
+};
 let frame = 0;
 let spin: ReturnType<typeof setInterval> | null = null;
 
@@ -66,7 +98,8 @@ const users = (site: Site): void => {
     if (i > 0) {
       box.append(", ");
     }
-    box.append(a.signedOut ? link(`${a.username} (sign in again)`) : a.username);
+    const count = a.synced === undefined ? "" : ` (${a.synced.toLocaleString()})`;
+    box.append(a.signedOut ? link(`${a.username} (sign in again)`) : `${a.username}${count}`);
   });
 };
 
@@ -88,6 +121,7 @@ const showStatus = (s: Status): void => {
   const clear = el<HTMLButtonElement>("clear-data");
   sync.disabled = running;
   clear.textContent = running ? "Cancel Sync" : "Clear Data";
+  turning = running;
   const line = running ? s.stage : s.error;
   el<HTMLParagraphElement>("status").textContent = line;
   if (running && spin === null) {
@@ -155,6 +189,9 @@ const setup = (): void => {
       });
     }
   });
+  // During a sync, the counts of the sites change: read them again at most
+  // once a second.
+  let reread = 0;
   chrome.runtime.onMessage.addListener((m: { type: string; status?: Status }) => {
     if (m.type === "STATUS" && m.status !== undefined && state !== null) {
       state.status = m.status;
@@ -162,9 +199,19 @@ const setup = (): void => {
         void load();
       } else {
         showStatus(m.status);
+        if (Date.now() - reread > 1_000) {
+          reread = Date.now();
+          void load();
+        }
       }
     }
   });
+  document.addEventListener("mousemove", (e: MouseEvent) => {
+    const x = e.clientX - window.innerWidth / 2;
+    const y = e.clientY - window.innerHeight / 2;
+    mouse.target = (Math.atan2(y, x) * 180) / Math.PI;
+  });
+  requestAnimationFrame(turn);
 };
 
 document.addEventListener("DOMContentLoaded", () => {
