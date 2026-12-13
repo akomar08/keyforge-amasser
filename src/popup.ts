@@ -94,7 +94,6 @@ const showStatus = (s: Status): void => {
     spin = setInterval(() => {
       frame = (frame + 1) % syncText.length;
       sync.textContent = syncText.slice(frame) + syncText.slice(0, frame);
-      document.body.style.setProperty("--count", `${(frame * 97) % 360}deg`);
     }, 500);
   } else if (!running && spin !== null) {
     clearInterval(spin);
@@ -165,17 +164,6 @@ const setup = (): void => {
         showStatus(m.status);
       }
     }
-  });
-  const body = document.body;
-  const main = document.querySelector("main");
-  document.addEventListener("mousemove", (e: MouseEvent) => {
-    const angle =
-      Math.atan2(e.clientX + 2 * e.clientY, e.clientY - 2 * e.clientX) * (180 / Math.PI) * 4;
-    body.style.setProperty(
-      "--gradient-angle-body",
-      `${(angle * 2 + e.clientX + e.clientY) % 360}deg`,
-    );
-    main?.style.setProperty("--gradient-angle-main", `${angle % 360}deg`);
   });
 };
 

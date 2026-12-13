@@ -44,7 +44,7 @@ body {
 main {
   align-items: center;
   background: linear-gradient(
-    calc(var(--gradient-angle-main, 222deg) - 1.4 * var(--count, 0deg)),
+    calc(var(--gradient-angle-main, 222deg) - var(--count, 0deg)),
     var(--color-pink) 0%,
     var(--color-purple) 100%
   );
@@ -207,8 +207,49 @@ a.button {
   text-decoration: none;
 }
 
-.buttons + .buttons {
-  margin-top: 8px;
+.buttons {
+  align-items: stretch;
+  gap: 8px;
+}
+
+.buttons .button {
+  margin: 0;
+}
+
+.buttons .button:not(.gear) {
+  flex: 1 1 0;
+}
+
+.gear {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: auto;
+  padding: 0 10px;
+}
+
+.gear svg {
+  filter: drop-shadow(0 0 3px var(--color-black));
+}
+
+/* The two gradients turn at one even speed, the page one way and the
+   panel the other way. The registered --count property lets the animation
+   move it smoothly. */
+@keyframes spin {
+  to {
+    --count: 360deg;
+  }
+}
+
+body {
+  animation: spin 20s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body {
+    animation: none;
+  }
 }
 
 .toggle-user a {

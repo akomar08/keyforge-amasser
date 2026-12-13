@@ -42,8 +42,11 @@ export interface Settings {
   targets: Record<Target, boolean>;
   /** Sync on a deck scan, each day, and on a Master Vault page load. */
   auto: boolean;
-  /** Add links to the target sites on the Master Vault deck pages. */
-  links: { dok: boolean; kfc: boolean };
+  /**
+   * Add links to the other sites: dok and kfc on the Master Vault deck
+   * pages, and dokKfc (a keyforge.cards link) on the DoK deck pages.
+   */
+  links: { dok: boolean; kfc: boolean; dokKfc: boolean };
   /** Remove a deck from the target when it leaves Master Vault. */
   remove: Record<Target, boolean>;
   /**

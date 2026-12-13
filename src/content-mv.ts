@@ -33,13 +33,22 @@ const linkSites: Record<"dok" | "kfc", LinkSite> = {
 const deckIdOf = (href: string | null): string | null =>
   href?.match(/\/deck-details\/([a-zA-Z0-9-]+)/)?.[1] ?? null;
 
-const icon = (site: LinkSite): HTMLImageElement => {
+// The icon has a fixed square size, so the Master Vault CSS cannot stretch
+// it or push it out of its box.
+const icon = (site: LinkSite, size: string): HTMLImageElement => {
   const img = document.createElement("img");
   img.src = chrome.runtime.getURL(site.icon);
   img.alt = "";
-  img.className = "icon-checkbox__icon";
-  img.style.height = "100%";
-  img.style.verticalAlign = "middle";
+  img.width = 32;
+  img.height = 32;
+  Object.assign(img.style, {
+    width: size,
+    height: size,
+    flex: "none",
+    objectFit: "contain",
+    borderRadius: "22%",
+    verticalAlign: "middle",
+  });
   return img;
 };
 
@@ -62,23 +71,31 @@ const detailsLink = (site: LinkSite): void => {
   a.target = "_blank";
   a.rel = "noopener noreferrer";
   a.className = `deck-details__toggle-btn ${site.cls}`;
-  a.style.display = "flex";
-  a.style.flexDirection = "row";
-  a.style.justifyContent = "center";
+  Object.assign(a.style, {
+    display: "flex",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "0.4em",
+  });
   a.title = site.title;
   const text = document.createElement("span");
   text.textContent = site.label;
   text.className = "icon-checkbox__label";
-  a.append(icon(site), text);
+  a.append(icon(site, "1.5em"), text);
   box.append(a);
 };
 
-/** RowLinks adds the link badge of a site to each deck list row. */
+/**
+ * RowLinks adds the link badge of a site to each deck list row, after the
+ * deck name. The house list has a fixed width, so a badge there can go
+ * out of the row.
+ */
 const rowLinks = (site: LinkSite): void => {
   for (const row of document.querySelectorAll(".deck-list__data-row")) {
-    const id = deckIdOf(row.querySelector(".deck-list__deck-name a")?.getAttribute("href") ?? null);
-    const houses = row.querySelector(".deck-list__houses-list");
-    if (id === null || houses === null) {
+    const name = row.querySelector(".deck-list__deck-name");
+    const id = deckIdOf(name?.querySelector("a")?.getAttribute("href") ?? null);
+    if (id === null || name === null) {
       continue;
     }
     const old = row.querySelector<HTMLAnchorElement>(`.${site.cls}`);
@@ -89,15 +106,15 @@ const rowLinks = (site: LinkSite): void => {
       old.remove();
     }
     const a = document.createElement("a");
-    a.className = `${site.cls} deck-list__house`;
+    a.className = site.cls;
     a.href = site.url(id);
     a.rel = "noopener noreferrer";
     a.target = "_blank";
     a.title = site.title;
-    a.style.justifyContent = "center";
-    a.style.verticalAlign = "middle";
-    houses.append(a);
-    a.append(icon(site));
+    a.setAttribute("aria-label", site.title);
+    Object.assign(a.style, { marginLeft: "0.4em", display: "inline-block", lineHeight: "0" });
+    name.append(a);
+    a.append(icon(site, "1.25em"));
   }
 };
 

@@ -78,17 +78,23 @@
       <section class="buttons">
         <button id="sync-decks" class="button">Sync Decks</button>
         <button id="clear-data" class="button">Clear Data</button>
-      </section>
-
-      <section class="buttons">
         <a
           id="settings"
-          class="button"
+          class="button gear"
           href="https://amasser.keyforge.cards/settings"
           target="_blank"
           rel="noopener"
-          >Settings</a
+          title="Settings"
+          aria-label="Settings"
         >
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <path
+              fill="currentColor"
+              fill-rule="evenodd"
+              d="M10.3 2h3.4l.5 2.6a8 8 0 0 1 1.9 1.1l2.5-.9 1.7 2.9-2 1.8a8 8 0 0 1 0 2.2l2 1.8-1.7 2.9-2.5-.9a8 8 0 0 1-1.9 1.1l-.5 2.6h-3.4l-.5-2.6a8 8 0 0 1-1.9-1.1l-2.5.9-1.7-2.9 2-1.8a8 8 0 0 1 0-2.2l-2-1.8 1.7-2.9 2.5.9a8 8 0 0 1 1.9-1.1zM12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z"
+            />
+          </svg>
+        </a>
       </section>
 
       <p class="status" id="status"></p>

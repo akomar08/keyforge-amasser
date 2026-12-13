@@ -4,7 +4,7 @@ import { targets } from "./types.ts";
 export const defaults = (): Settings => ({
   targets: { dok: true, tco: false, kfc: false },
   auto: false,
-  links: { dok: false, kfc: false },
+  links: { dok: false, kfc: false, dokKfc: false },
   remove: { dok: false, tco: false, kfc: false },
   notes: { sync: false, tags: false, winner: "kfc" },
   mapping: {},
@@ -36,7 +36,11 @@ export const normalize = (v: unknown): Settings => {
   return {
     targets: pick(t, d.targets),
     auto: bool(s["auto"], d.auto),
-    links: { dok: bool(l["dok"], d.links.dok), kfc: bool(l["kfc"], d.links.kfc) },
+    links: {
+      dok: bool(l["dok"], d.links.dok),
+      kfc: bool(l["kfc"], d.links.kfc),
+      dokKfc: bool(l["dokKfc"], d.links.dokKfc),
+    },
     remove: pick(r, d.remove),
     // Settings from before the tags setting copied the tags with the notes.
     notes: {

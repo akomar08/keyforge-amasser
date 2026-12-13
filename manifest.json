@@ -67,7 +67,11 @@
   "web_accessible_resources": [
     {
       "resources": ["icons/dok.png", "icons/kfc.svg"],
-      "matches": ["https://*.keyforgegame.com/*"]
+      "matches": [
+        "https://*.keyforgegame.com/*",
+        "https://decksofkeyforge.com/*",
+        "https://www.decksofkeyforge.com/*"
+      ]
     }
   ]
 }
