@@ -129,8 +129,8 @@ export class Engine {
   private ctrl: AbortController | null = null;
   /** The reason of a sync to run when the current one ends. */
   private queued: SyncReason | null = null;
-  /** Whether the queued sync is a full one. */
-  private queuedFull = false;
+  /** The account of the queued sync, or "" for all of them. */
+  private queuedOnly = "";
   private errors: string[] = [];
 
   private readonly d: Deps;
@@ -146,25 +146,26 @@ export class Engine {
   }
 
   /**
-   * Start starts a sync. It returns false if a sync already runs. A full
-   * sync reads every Master Vault page and the DoK and TCO libraries again,
-   * and sends every deck to keyforge.cards again.
+   * Start starts a sync. It returns false if a sync already runs. With an
+   * account key ("tco:123"), it resyncs that account only: a Master Vault
+   * account reads all its pages again, a DoK or TCO account reads its
+   * library again, and keyforge.cards gets every deck again.
    */
-  start(reason: SyncReason, full = false): boolean {
+  start(reason: SyncReason, only = ""): boolean {
     if (this.running !== null) {
       return false;
     }
     const ctrl = new AbortController();
     this.ctrl = ctrl;
-    this.running = this.sync(ctrl.signal, reason, full).finally(() => {
+    this.running = this.sync(ctrl.signal, reason, only).finally(() => {
       this.running = null;
       this.ctrl = null;
       const next = this.queued;
-      const nextFull = this.queuedFull;
+      const nextOnly = this.queuedOnly;
       this.queued = null;
-      this.queuedFull = false;
+      this.queuedOnly = "";
       if (next !== null) {
-        this.start(next, nextFull);
+        this.start(next, nextOnly);
       }
     });
     return true;
@@ -187,7 +188,7 @@ export class Engine {
 
   cancel(): void {
     this.queued = null;
-    this.queuedFull = false;
+    this.queuedOnly = "";
     this.ctrl?.abort(new Error("Cancelled"));
   }
 
@@ -208,10 +209,10 @@ export class Engine {
     }
   }
 
-  private async sync(signal: AbortSignal, reason: SyncReason, full: boolean): Promise<void> {
+  private async sync(signal: AbortSignal, reason: SyncReason, only: string): Promise<void> {
     const { store, now, log } = this.d;
     this.errors = [];
-    log(`sync start: ${reason}${full ? " (full)" : ""}`);
+    log(`sync start: ${reason}${only === "" ? "" : ` (${only})`}`);
     this.d.notify(
       await store.setStatus({
         state: "running",
@@ -226,13 +227,12 @@ export class Engine {
       await this.settingsSync(signal);
       const settings = await store.settings();
       await this.currentMv(signal);
-      if (full) {
-        await this.forget();
+      if (only !== "") {
+        await this.resync(only, settings, signal);
+        return;
       }
       for (const a of await store.accounts("mv")) {
-        await this.each(a, signal, () =>
-          full ? this.fullWalk(a, signal) : this.mvAccount(a, signal),
-        );
+        await this.each(a, signal, () => this.mvAccount(a, signal));
       }
       for (const t of targets) {
         if (!settings.targets[t]) {
@@ -260,19 +260,26 @@ export class Engine {
   }
 
   /**
-   * Forget makes the next reads of a full sync start over: the DoK and TCO
-   * libraries are due, and keyforge.cards gets every deck again.
+   * Resync syncs one account from the start. The person asked for it, so it
+   * runs even when the account or its site is turned off.
    */
-  private async forget(): Promise<void> {
+  private async resync(key: string, settings: Settings, signal: AbortSignal): Promise<void> {
     const { store } = this.d;
-    for (const t of ["dok", "tco"] as const) {
-      for (const a of await store.accounts(t)) {
-        await store.removeMeta(libraryKey(t, a));
-      }
+    const a = (await store.accounts()).find((x) => accountKey(x) === key);
+    if (a === undefined) {
+      return;
     }
-    for (const a of await store.accounts("kfc")) {
+    if (a.site === "mv") {
+      await this.each(a, signal, () => this.fullWalk(a, signal));
+      return;
+    }
+    if (a.site === "kfc") {
       await store.unmarkDone("kfc", a.id, Object.keys(await store.done("kfc", a.id)));
+    } else {
+      await store.removeMeta(libraryKey(a.site, a));
     }
+    const t = a.site;
+    await this.each(a, signal, () => this.target(t, a, settings, signal));
   }
 
   /** Each runs the sync of one account and keeps its error. */

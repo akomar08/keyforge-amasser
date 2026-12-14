@@ -10,6 +10,7 @@ import { type KV, Store } from "./store.ts";
 import { decksFor, Engine, pace } from "./sync.ts";
 import {
   type Account,
+  accountKey,
   type Request,
   type Settings,
   type Site,
@@ -226,7 +227,7 @@ const state = async (): Promise<State> => {
   };
 };
 
-const start = async (reason: SyncReason, full = false): Promise<boolean> => {
+const start = async (reason: SyncReason, only = ""): Promise<boolean> => {
   const settings = await store.settings();
   if ((reason === "scan" || reason === "mv-page") && !settings.auto) {
     return false;
@@ -242,7 +243,7 @@ const start = async (reason: SyncReason, full = false): Promise<boolean> => {
     return false;
   }
   await signInTabs(settings);
-  return engine.start(reason, full);
+  return engine.start(reason, only);
 };
 
 const host = (url: string | undefined): string => {
@@ -296,7 +297,9 @@ const handle = async (r: Request): Promise<unknown> => {
       return state();
     }
     case "SYNC_START":
-      return { started: await start(r.reason, r.full === true) };
+      return { started: await start(r.reason) };
+    case "SYNC_ACCOUNT":
+      return { started: await start("button", accountKey(r)) };
     case "CLEAR_LOG":
       await store.clearLog();
       return state();

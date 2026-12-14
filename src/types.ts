@@ -93,7 +93,8 @@ export interface Status {
 export type Request =
   | { type: "GET_STATE" }
   | { type: "SET_SETTINGS"; settings: Settings }
-  | { type: "SYNC_START"; reason: SyncReason; full?: boolean }
+  | { type: "SYNC_START"; reason: SyncReason }
+  | { type: "SYNC_ACCOUNT"; site: Site; id: string }
   | { type: "RESET" }
   | { type: "SYNC_CANCEL" }
   | { type: "CLEAR_LOG" }

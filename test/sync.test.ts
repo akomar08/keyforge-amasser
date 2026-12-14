@@ -426,7 +426,7 @@ describe("targets", () => {
     expect(await r.store.done("tco", "t1")).toEqual({ a: "ok" });
   });
 
-  it("reads every page and the libraries again in a full sync", async () => {
+  it("resyncs one account: its library again, and no other account", async () => {
     const r = rig();
     const ids = ["a", "b", "c"];
     await base(r, (s) => (s.targets.tco = true), ids);
@@ -440,8 +440,7 @@ describe("targets", () => {
     }));
     r.net.on("POST", "https://thecrucible.online/api/decks/", () => ({ json: { success: true } }));
     await run(r);
-    // A deck left Master Vault without a transfer, and TCO got a deck elsewhere.
-    ids.splice(2);
+    // TCO got a deck elsewhere, which a normal sync does not read for a week.
     library = [
       { uuid: "a", id: 1 },
       { uuid: "z", id: 2 },
@@ -449,12 +448,27 @@ describe("targets", () => {
     r.net.calls = [];
     await run(r);
     expect(r.net.count("GET", /thecrucible.online\/api\/decks\?/)).toBe(0);
-    expect(r.engine.start("button", true)).toBe(true);
+    r.net.calls = [];
+    expect(r.engine.start("button", "tco:t1")).toBe(true);
     await r.engine.wait();
-    expect((await r.store.mvDecks("u1")).sort()).toEqual(["a", "b"]);
     expect(r.net.count("GET", /thecrucible.online\/api\/decks\?/)).toBe(1);
+    expect(r.net.count("GET", /\/decks\/\?page=/)).toBe(0);
     expect(await r.store.done("tco", "t1")).toHaveProperty("z", "ok");
     expect((await r.store.status()).account).toBe("");
+  });
+
+  it("resyncs a Master Vault account by reading all its pages", async () => {
+    const r = rig();
+    const ids = ["a", "b", "c"];
+    await base(r, () => {}, ids);
+    await run(r);
+    // A deck left without a transfer, so a normal sync keeps it.
+    ids.splice(2);
+    await run(r);
+    expect(await r.store.mvDecks("u1")).toContain("c");
+    expect(r.engine.start("button", "mv:u1")).toBe(true);
+    await r.engine.wait();
+    expect((await r.store.mvDecks("u1")).sort()).toEqual(["a", "b"]);
   });
 
   it("names the account that the sync works on", async () => {
