@@ -88,6 +88,7 @@ export type Request =
   | { type: "SET_SETTINGS"; settings: Settings }
   | { type: "SYNC_START"; reason: SyncReason }
   | { type: "SYNC_CANCEL" }
+  | { type: "CLEAR_LOG" }
   | { type: "REMOVE_ACCOUNT"; site: Site; id: string }
   | { type: "CONNECT_KFC"; token: string }
   | { type: "AUTH_DOK"; token: string }
@@ -95,12 +96,20 @@ export type Request =
 
 export type SyncReason = "button" | "alarm" | "scan" | "mv-page" | "settings" | "signin";
 
+/** LogEntry is one error of a sync, with the credentials taken out. */
+export interface LogEntry {
+  at: number;
+  text: string;
+}
+
 /** The state that the Amasser page shows. */
 export interface State {
   version: string;
   settings: Settings;
   accounts: AccountView[];
   status: Status;
+  /** The newest errors first. */
+  log: LogEntry[];
 }
 
 export const accountKey = (a: { site: Site; id: string }): string => `${a.site}:${a.id}`;

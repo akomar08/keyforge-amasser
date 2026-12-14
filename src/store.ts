@@ -1,5 +1,6 @@
+import { redact } from "./redact.ts";
 import { defaults, fromV1, normalize } from "./settings.ts";
-import type { Account, Settings, Site, Status, Target } from "./types.ts";
+import type { Account, LogEntry, Settings, Site, Status, Target } from "./types.ts";
 
 /** KV is the part of chrome.storage.StorageArea that the store uses. */
 export interface KV {
@@ -187,6 +188,25 @@ export class Store {
   async addSiteIds(target: Target, account: string, ids: Record<string, string>): Promise<void> {
     const all = { ...(await this.siteIds(target, account)), ...ids };
     await this.kv.set({ [`ids.${target}.${account}`]: all });
+  }
+
+  /** Log returns the kept errors, the newest first. */
+  async log(): Promise<LogEntry[]> {
+    const v = (await this.kv.get("log"))["log"];
+    return Array.isArray(v) ? (v as LogEntry[]) : [];
+  }
+
+  /** AddLog keeps errors with their credentials taken out, at most 100. */
+  async addLog(at: number, texts: string[]): Promise<void> {
+    if (texts.length === 0) {
+      return;
+    }
+    const fresh = texts.map((t) => ({ at, text: redact(t) }));
+    await this.kv.set({ log: [...fresh, ...(await this.log())].slice(0, 100) });
+  }
+
+  async clearLog(): Promise<void> {
+    await this.kv.remove("log");
   }
 
   async meta<T>(name: string): Promise<T | undefined> {

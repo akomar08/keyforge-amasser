@@ -1,4 +1,5 @@
 import { AuthError, HttpError } from "./http.ts";
+import { redact } from "./redact.ts";
 import { mergeNote, mergeTags } from "./merge.ts";
 import { sources } from "./settings.ts";
 import { type Dok } from "./sites/dok.ts";
@@ -18,6 +19,14 @@ import {
 } from "./types.ts";
 
 /** The pace of the calls to each site, in ms. */
+/**
+ * LibraryKey names the time of the last library read of an account. The
+ * TCO key has a version: reads before it saw only the first 50 decks, so
+ * each TCO account reads its library again once.
+ */
+const libraryKey = (t: Target, a: Account): string =>
+  t === "tco" ? `library.tco.v2.${a.id}` : `library.${t}.${a.id}`;
+
 export interface Pace {
   mvPage: number;
   mvRetry: number;
@@ -203,7 +212,8 @@ export class Engine {
     } catch (e) {
       this.errors.push(signal.aborted ? "Cancelled" : message(e));
     } finally {
-      const error = this.errors.join("; ");
+      await store.addLog(now(), this.errors);
+      const error = this.errors.map(redact).join("; ");
       log(`sync end${error === "" ? "" : `: ${error}`}`);
       await this.progress("");
       this.d.notify(await store.setStatus({ state: "idle", finished: now(), error }));
@@ -381,7 +391,7 @@ export class Engine {
   }
 
   private async libraryDue(t: Target, a: Account): Promise<boolean> {
-    const at = await this.d.store.meta<number>(`library.${t}.${a.id}`);
+    const at = await this.d.store.meta<number>(libraryKey(t, a));
     return at === undefined || this.d.now() - at > this.p.library;
   }
 
@@ -391,7 +401,7 @@ export class Engine {
     const lib = await dok.library(a.token, a.username, signal);
     await store.markDone("dok", a.id, Object.fromEntries(lib.map((d) => [d.keyforgeId, "ok"])));
     await store.addSiteIds("dok", a.id, Object.fromEntries(lib.map((d) => [d.keyforgeId, d.id])));
-    await store.setMeta(`library.dok.${a.id}`, this.d.now());
+    await store.setMeta(libraryKey("dok", a), this.d.now());
   }
 
   private async dokAccount(
@@ -481,7 +491,7 @@ export class Engine {
         Object.fromEntries(Object.keys(lib).map((id) => [id, "ok"])),
       );
       await store.addSiteIds("tco", a.id, lib);
-      await store.setMeta(`library.tco.${a.id}`, this.d.now());
+      await store.setMeta(libraryKey("tco", a), this.d.now());
     }
     const done = await store.done("tco", a.id);
     const todo = want.filter((id) => done[id] === undefined);

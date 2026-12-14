@@ -7,6 +7,7 @@ import { legacy, Store } from "../src/store.ts";
 import { kfcTag } from "../src/sync.ts";
 import { Kfc } from "../src/sites/kfc.ts";
 import { FakeFetch, MemoryKV } from "./fakes.ts";
+import { redact } from "../src/redact.ts";
 
 describe("settings", () => {
   it("fills the gaps with defaults", () => {
@@ -152,5 +153,22 @@ describe("Kfc", () => {
     net.on("POST", "https://login.keyforge.cards/api/extension/revoke", () => ({ status: 204 }));
     await new Kfc(net.fetch).revoke("refresh");
     expect(net.calls[0]?.auth).toBe("Bearer refresh");
+  });
+});
+
+describe("redact", () => {
+  it("takes the credentials out of a log line", () => {
+    // The parts make a fake token at run time, so the file holds no token.
+    const jwt = ["eyJ" + "hbGci", "eyJ" + "1c2Vy", "c2ln" + "bmF0"].join(".");
+    const got = redact(
+      `https://thecrucible.online/api/decks?token=abc: HTTP 401; Bearer ${jwt}; ` +
+        `token: "${"s3" + "cr3t"}"; ${jwt}; ${"a".repeat(40)}; deck 0a1b2c3d-0000-4000-8000-000000000001`,
+    );
+    expect(got).not.toContain("abc");
+    expect(got).not.toContain("s3cr3t");
+    expect(got).not.toContain("eyJ");
+    expect(got).not.toContain("a".repeat(40));
+    expect(got).toContain("https://thecrucible.online/api/decks?[hidden]");
+    expect(got).toContain("0a1b2c3d-0000-4000-8000-000000000001");
   });
 });

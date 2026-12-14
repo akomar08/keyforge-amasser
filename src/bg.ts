@@ -201,6 +201,7 @@ const state = async (): Promise<State> => ({
     (await store.accounts()).map(async (a) => ({ ...view(a), synced: await synced(a) })),
   ),
   status: await store.status(),
+  log: await store.log(),
 });
 
 const start = async (reason: SyncReason): Promise<boolean> => {
@@ -274,6 +275,9 @@ const handle = async (r: Request): Promise<unknown> => {
     }
     case "SYNC_START":
       return { started: await start(r.reason) };
+    case "CLEAR_LOG":
+      await store.clearLog();
+      return state();
     case "SYNC_CANCEL": {
       if (engine.busy()) {
         engine.cancel();

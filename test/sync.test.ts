@@ -410,6 +410,36 @@ describe("targets", () => {
     expect(await r.store.done("tco", "t2")).toEqual({});
   });
 
+  it("reads the TCO library again after the 50-deck reads", async () => {
+    const r = rig();
+    await base(r, (s) => (s.targets.tco = true), ["a"]);
+    await r.store.putAccount(account({ site: "tco", id: "t1", token: '"refresh"' }));
+    await r.store.setMeta("library.tco.t1", 999_999_999);
+    r.net.on("POST", "https://thecrucible.online/api/account/token", () => ({
+      json: { token: "acc", user: { id: "t1", username: "amy" } },
+    }));
+    r.net.on("GET", /thecrucible.online\/api\/decks\?/, () => ({
+      json: { numDecks: 1, decks: [{ uuid: "a", id: 5 }] },
+    }));
+    await run(r);
+    expect(r.net.count("GET", /thecrucible.online\/api\/decks\?/)).toBe(1);
+    expect(await r.store.done("tco", "t1")).toEqual({ a: "ok" });
+  });
+
+  it("keeps the errors of a sync in the log without credentials", async () => {
+    const r = rig();
+    await withSettings(r, () => {});
+    await r.store.putAccount(account({ site: "mv", id: "u1" }));
+    r.net.on("GET", /\/api\/users\/v2\/u1\/decks\//, () => ({ status: 500, json: {} }));
+    await run(r);
+    const log = await r.store.log();
+    expect(log).toHaveLength(1);
+    expect(log[0]?.text).toContain("HTTP 500");
+    expect(log[0]?.text).not.toMatch(/page=|tok-u1/);
+    await r.store.clearLog();
+    expect(await r.store.log()).toEqual([]);
+  });
+
   it("signs out a TCO account whose refresh token ended", async () => {
     const r = rig();
     await base(r, (s) => (s.targets.tco = true), ["a"]);
