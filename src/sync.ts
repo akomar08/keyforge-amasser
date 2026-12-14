@@ -54,7 +54,7 @@ export interface Deps {
   now: () => number;
   sleep: (ms: number, signal: AbortSignal) => Promise<void>;
   log: (msg: string) => void;
-  /** Notify tells the popup and the settings page about a new status. */
+  /** Notify tells the Amasser page about a new status. */
   notify: (s: Status) => void;
 }
 

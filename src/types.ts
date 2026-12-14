@@ -26,7 +26,7 @@ export interface Account {
   seen: number;
 }
 
-/** An account without its token, for the popup and the settings page. */
+/** An account without its token, for the Amasser page. */
 export interface AccountView {
   site: Site;
   id: string;
@@ -71,7 +71,7 @@ export type SyncState = "idle" | "running";
 
 export interface Status {
   state: SyncState;
-  /** What the sync does now, for the popup. */
+  /** What the sync does now, for the Amasser page. */
   stage: string;
   started: number;
   /** The time of the last progress; a stale running status is a dead sync. */
@@ -82,7 +82,7 @@ export interface Status {
   decks: number;
 }
 
-/** A request to the service worker from the popup or the settings page. */
+/** A request to the service worker from the Amasser page or a content script. */
 export type Request =
   | { type: "GET_STATE" }
   | { type: "SET_SETTINGS"; settings: Settings }
@@ -95,7 +95,7 @@ export type Request =
 
 export type SyncReason = "button" | "alarm" | "scan" | "mv-page" | "settings" | "signin";
 
-/** The state that the popup and the settings page show. */
+/** The state that the Amasser page shows. */
 export interface State {
   version: string;
   settings: Settings;

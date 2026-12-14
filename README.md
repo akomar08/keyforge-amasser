@@ -11,9 +11,9 @@ An unofficial browser extension for [Chrome](https://chromewebstore.google.com/d
 
 - The deck list is stored in the extension. After the first sync, a sync reads only the new decks: it stops at the first Master Vault page with no new deck.
 - The deck transfers of Master Vault show the decks that you traded away. A setting for each site removes these decks from DoK, TCO or keyforge.cards. The settings are off by default.
-- Several accounts on each site. The settings page maps the Master Vault accounts to each target account. If one account signs out, the sync of the other accounts goes on, and the popup shows "sign in again" for that account.
+- Several accounts on each site. The settings page maps the Master Vault accounts to each target account. If one account signs out, the sync of the other accounts goes on, and the Sync page shows "Sign in again" for that account.
 - Notes and tags sync between DoK and keyforge.cards. If only one site changed a note, its note wins. If both changed it, a setting picks the site. Tags merge as a union, and a tag that one site removed goes. DoK tags need a DoK Patreon tier.
-- Syncs run in the background. The popup can be closed during a sync. A sync can be cancelled.
+- Syncs run in the background. The toolbar button opens the Sync page on amasser.keyforge.cards; the page can be closed during a sync. A sync can be cancelled.
 - Syncs can run each day, on a deck scan in Master Vault, and on a Master Vault page load at most once each 30 minutes.
 - Links to DoK and keyforge.cards on the Master Vault deck pages.
 - The settings are on [amasser.keyforge.cards/settings](https://amasser.keyforge.cards/settings). If you sign in to keyforge.cards, the settings sync to your account. Without a sign-in they stay in the extension.
@@ -47,12 +47,11 @@ Download the extension from the [Chrome Web Store](https://chromewebstore.google
 ## Code structure
 
 - `manifest.json`: Metadata about the extension, including permissions and script entrypoints.
-- `src/bg.ts`: The service worker. It routes the messages of the popup and the content scripts, and starts the syncs.
+- `src/bg.ts`: The service worker. It routes the messages of the content scripts, opens the Sync page from the toolbar button, and starts the syncs.
 - `src/sync.ts`: The sync engine: one sync at a time, one AbortController, and the order of the work.
 - `src/store.ts`: The storage layout in `chrome.storage.local`, and the move from Amasser 1.
 - `src/sites/`: The API clients of Master Vault, DoK, TCO and keyforge.cards.
 - `src/content-*.ts`: Scripts that run within each page. They send the sign-in tokens of DoK and TCO, start syncs on Master Vault, and connect the settings page to the extension.
-- `src/popup.ts`: The popup.
 - `test/`: Tests with an in-memory storage and a fake fetch.
 
 ## Development

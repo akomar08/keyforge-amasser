@@ -231,8 +231,8 @@ const host = (url: string | undefined): string => {
 };
 
 /**
- * Allowed checks a request against its sender. The popup can send all of
- * them. A content script can send only the requests of its site: the
+ * Allowed checks a request against its sender. An extension page can send
+ * all of them. A content script can send only the requests of its site: the
  * settings page on amasser.keyforge.cards, the sign-in of DoK and TCO, and
  * the sync start of a Master Vault page.
  */
@@ -341,6 +341,25 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "DAILY_SYNC") {
     void ready.then(() => engine.start("alarm"));
   }
+});
+
+/**
+ * OpenSync shows the Sync page of amasser.keyforge.cards: the tab that has it
+ * open, or a new tab.
+ */
+const openSync = async (): Promise<void> => {
+  const url = `${amasserBase}/sync`;
+  const [tab] = await chrome.tabs.query({ url: `${amasserBase}/*` });
+  if (tab?.id === undefined) {
+    await chrome.tabs.create({ url });
+    return;
+  }
+  await chrome.tabs.update(tab.id, { active: true, ...(tab.url?.startsWith(url) ? {} : { url }) });
+  await chrome.windows.update(tab.windowId, { focused: true });
+};
+
+chrome.action.onClicked.addListener(() => {
+  void openSync().catch(() => {});
 });
 
 chrome.runtime.onInstalled.addListener(() => {

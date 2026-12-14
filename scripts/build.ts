@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { build } from "vite-plus";
 
-const entries = ["bg", "popup", "content-amasser", "content-dok", "content-mv", "content-tco"];
+const entries = ["bg", "content-amasser", "content-dok", "content-mv", "content-tco"];
 
 rmSync("dist", { recursive: true, force: true });
 mkdirSync("dist");
@@ -32,7 +32,7 @@ for (const name of entries) {
   });
 }
 
-for (const f of ["popup.html", "popup.css", "options.html"]) {
+for (const f of ["options.html"]) {
   copyFileSync(`src/${f}`, `dist/${f}`);
 }
 
@@ -40,7 +40,7 @@ if (process.argv.includes("--pack")) {
   const { version } = JSON.parse(readFileSync("manifest.json", "utf8")) as { version: string };
   const zip = `keyforge-amasser-${version}.zip`;
   rmSync(zip, { force: true });
-  execFileSync("zip", ["-qr", zip, "manifest.json", "dist", "icons", "fonts", "LICENSE"], {
+  execFileSync("zip", ["-qr", zip, "manifest.json", "dist", "icons", "LICENSE"], {
     stdio: "inherit",
   });
   console.log(zip);
