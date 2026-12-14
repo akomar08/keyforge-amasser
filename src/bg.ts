@@ -65,10 +65,10 @@ const f: Fetch = async (url, init) => {
   const t = Date.now();
   try {
     const r = await fetch(url, init);
-    note(`${method} ${path(url)}: ${r.status} in ${Date.now() - t} ms`);
+    note(`${method} ${path(url)} status ${r.status} in ${Date.now() - t} ms`);
     return r;
   } catch (e) {
-    note(`${method} ${path(url)}: ${e instanceof Error ? e.message : String(e)}`);
+    note(`${method} ${path(url)} failed: ${e instanceof Error ? e.message : String(e)}`);
     throw e;
   }
 };

@@ -1,3 +1,11 @@
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const word = /^(?:[a-z0-9_-]*|[a-z]+(?:[A-Z][a-z]+)*)$/;
+
+// A URL path such as api/decks/<uuid>/accolades is long but holds no secret.
+// Keep it only when each part is a uuid or a plain word.
+const opaque = (m: string): string =>
+  m.split("/").every((p) => uuid.test(p) || (p.length < 32 && word.test(p))) ? m : "[hidden]";
+
 /**
  * Redact removes what could be a credential from a log line: bearer
  * tokens, JSON web tokens, query strings and long opaque strings. A log
@@ -12,4 +20,4 @@ export const redact = (text: string): string =>
       /\b(token|auth|key|secret|password|session)(["']?\s*[:=]\s*["']?)[^\s"',;]+/gi,
       "$1$2[hidden]",
     )
-    .replace(/[A-Za-z0-9+/_-]{32,}={0,2}/g, (m) => (/^[0-9a-f-]{36}$/i.test(m) ? m : "[hidden]"));
+    .replace(/[A-Za-z0-9+/_-]{32,}={0,2}/g, opaque);

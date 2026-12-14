@@ -26,7 +26,7 @@ import {
  * each TCO account reads its library again once.
  */
 const libraryKey = (t: Target, a: Account): string =>
-  t === "tco" ? `library.tco.v2.${a.id}` : `library.${t}.${a.id}`;
+  t === "tco" ? `library.tco.v3.${a.id}` : `library.${t}.${a.id}`;
 
 export interface Pace {
   mvPage: number;

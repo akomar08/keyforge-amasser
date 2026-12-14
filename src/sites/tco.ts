@@ -87,8 +87,13 @@ export class Tco {
           out[id] = str(o["id"]);
         }
       }
-      const total = typeof r["numDecks"] === "number" ? r["numDecks"] : 0;
-      if (decks.length < tcoPageSize || page * tcoPageSize >= total) {
+      // TCO sends numDecks as a string since its 2026-12 update.
+      const total = Number(r["numDecks"]) || 0;
+      if (
+        decks.length < tcoPageSize ||
+        (total > 0 && page * tcoPageSize >= total) ||
+        page >= 1000
+      ) {
         return out;
       }
     }

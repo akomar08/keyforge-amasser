@@ -171,4 +171,17 @@ describe("redact", () => {
     expect(got).toContain("https://thecrucible.online/api/decks?[hidden]");
     expect(got).toContain("0a1b2c3d-0000-4000-8000-000000000001");
   });
+
+  it("keeps the request path and status in a log line", () => {
+    const id = "0a1b2c3d-0000-4000-8000-000000000001";
+    const line = `GET www.keyforgegame.com/api/master-vault/decks/${id}/accolades status 200 in 9 ms`;
+    expect(redact(line)).toBe(line);
+    const post = "POST thecrucible.online/api/account/token status 200 in 605 ms";
+    expect(redact(post)).toBe(post);
+  });
+
+  it("hides a long token that has slashes in it", () => {
+    const token = ["Zx9" + "Qw2Lm", "Pk7" + "RtYv4Nb", "Hj8" + "UcXe3Ws", "Df6Ga1Bn"].join("/");
+    expect(redact(`refresh ${token}`)).toBe("refresh [hidden]");
+  });
 });

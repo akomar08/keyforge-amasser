@@ -363,6 +363,30 @@ describe("targets", () => {
     expect(Object.keys(await r.store.done("tco", "t1"))).toHaveLength(60);
   });
 
+  it("reads every page of the TCO library when TCO sends the count as a string", async () => {
+    const r = rig();
+    const ids = deckIds(120);
+    await base(r, (s) => (s.targets.tco = true), ids);
+    await r.store.putAccount(account({ site: "tco", id: "t1", token: '"refresh"' }));
+    r.net.on("POST", "https://thecrucible.online/api/account/token", () => ({
+      json: { success: true, token: "acc", user: { id: "t1", username: "amy" } },
+    }));
+    r.net.on("GET", /thecrucible.online\/api\/decks\?/, (c) => {
+      const page = Number(new URL(c.url).searchParams.get("page"));
+      return {
+        json: {
+          success: true,
+          numDecks: String(ids.length + 7),
+          decks: ids.slice((page - 1) * 50, page * 50).map((uuid, i) => ({ uuid, id: i })),
+        },
+      };
+    });
+    await run(r);
+    expect(r.net.count("GET", /thecrucible.online\/api\/decks\?/)).toBe(3);
+    expect(r.net.count("POST", "https://thecrucible.online/api/decks/")).toBe(0);
+    expect(Object.keys(await r.store.done("tco", "t1"))).toHaveLength(120);
+  });
+
   it("gets a new TCO access token when TCO refuses the old one", async () => {
     const r = rig();
     await base(r, (s) => (s.targets.tco = true), ["a", "b"]);
