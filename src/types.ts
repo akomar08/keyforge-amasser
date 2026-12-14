@@ -37,6 +37,8 @@ export interface AccountView {
    * Master Vault account, or the decks that a target account has from it.
    */
   synced?: number | undefined;
+  /** The count of decks that a target account gets from the sync. */
+  expected?: number | undefined;
 }
 
 /** The note precedence when a site keeps no edit time. */
@@ -83,13 +85,16 @@ export interface Status {
   error: string;
   /** The Master Vault deck count of all the accounts. */
   decks: number;
+  /** The key of the account that the sync works on ("tco:123"), or "". */
+  account: string;
 }
 
 /** A request to the service worker from the Amasser page or a content script. */
 export type Request =
   | { type: "GET_STATE" }
   | { type: "SET_SETTINGS"; settings: Settings }
-  | { type: "SYNC_START"; reason: SyncReason }
+  | { type: "SYNC_START"; reason: SyncReason; full?: boolean }
+  | { type: "RESET" }
   | { type: "SYNC_CANCEL" }
   | { type: "CLEAR_LOG" }
   | { type: "REMOVE_ACCOUNT"; site: Site; id: string }
@@ -108,6 +113,8 @@ export interface LogEntry {
 /** The state that the Amasser page shows. */
 export interface State {
   version: string;
+  /** The commit of a local build, or "" for a store build. */
+  build: string;
   settings: Settings;
   accounts: AccountView[];
   status: Status;

@@ -20,6 +20,7 @@ export const idleStatus = (): Status => ({
   finished: 0,
   error: "",
   decks: 0,
+  account: "",
 });
 
 const strings = (v: unknown): string[] =>
@@ -205,6 +206,11 @@ export class Store {
     await this.kv.set({ log: [...fresh, ...(await this.log())].slice(0, 100) });
   }
 
+  /** Clear removes all the data of Amasser: accounts, settings and sync records. */
+  async clear(): Promise<void> {
+    await this.kv.remove(Object.keys(await this.kv.get(null)));
+  }
+
   async clearLog(): Promise<void> {
     await this.kv.remove("log");
   }
@@ -216,6 +222,10 @@ export class Store {
 
   async setMeta(name: string, value: unknown): Promise<void> {
     await this.kv.set({ [`meta.${name}`]: value });
+  }
+
+  async removeMeta(name: string): Promise<void> {
+    await this.kv.remove(`meta.${name}`);
   }
 
   /**

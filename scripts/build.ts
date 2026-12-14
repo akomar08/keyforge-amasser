@@ -9,6 +9,15 @@ import { build } from "vite-plus";
 
 const entries = ["bg", "content-amasser", "content-dok", "content-mv", "content-tco"];
 
+const pack = process.argv.includes("--pack");
+
+// A local build carries its commit, so the Amasser page can tell when the
+// checkout is behind main. A store build carries none.
+const git = (...args: string[]): string => execFileSync("git", args, { encoding: "utf8" }).trim();
+const commit = pack
+  ? ""
+  : `${git("rev-parse", "--short=12", "HEAD")}${git("status", "--porcelain") === "" ? "" : "-dirty"}`;
+
 rmSync("dist", { recursive: true, force: true });
 mkdirSync("dist");
 
@@ -16,6 +25,7 @@ for (const name of entries) {
   await build({
     configFile: false,
     logLevel: "warn",
+    define: { __AMASSER_BUILD__: JSON.stringify(commit) },
     build: {
       outDir: "dist",
       emptyOutDir: false,
@@ -36,7 +46,7 @@ for (const f of ["options.html"]) {
   copyFileSync(`src/${f}`, `dist/${f}`);
 }
 
-if (process.argv.includes("--pack")) {
+if (pack) {
   const { version } = JSON.parse(readFileSync("manifest.json", "utf8")) as { version: string };
   const zip = `keyforge-amasser-${version}.zip`;
   rmSync(zip, { force: true });

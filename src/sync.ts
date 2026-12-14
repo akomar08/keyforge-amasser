@@ -11,6 +11,7 @@ import {
   type Account,
   accountKey,
   type Settings,
+  type Site,
   siteNames,
   type Status,
   type SyncReason,
@@ -94,6 +95,29 @@ interface NoteBase {
   tags: string[];
 }
 
+/** DecksFor returns the Master Vault decks that a target account gets, and the ones that left. */
+export const decksFor = async (
+  store: Store,
+  settings: Settings,
+  a: { site: Site; id: string },
+): Promise<{ want: string[]; gone: string[] }> => {
+  const ids = [...(await store.accounts("mv")).map((m) => m.id), legacy];
+  const want = new Set<string>();
+  const gone = new Set<string>();
+  for (const id of sources(settings, accountKey(a), ids)) {
+    for (const d of await store.mvDecks(id)) {
+      want.add(d);
+    }
+    for (const d of await store.gone(id)) {
+      gone.add(d);
+    }
+  }
+  for (const d of want) {
+    gone.delete(d);
+  }
+  return { want: [...want], gone: [...gone] };
+};
+
 /**
  * Engine runs one sync at a time. A sync reads the Master Vault decks of
  * each account, then copies them to each target account. A failed account
@@ -105,6 +129,8 @@ export class Engine {
   private ctrl: AbortController | null = null;
   /** The reason of a sync to run when the current one ends. */
   private queued: SyncReason | null = null;
+  /** Whether the queued sync is a full one. */
+  private queuedFull = false;
   private errors: string[] = [];
 
   private readonly d: Deps;
@@ -119,20 +145,26 @@ export class Engine {
     return this.running !== null;
   }
 
-  /** Start starts a sync. It returns false if a sync already runs. */
-  start(reason: SyncReason): boolean {
+  /**
+   * Start starts a sync. It returns false if a sync already runs. A full
+   * sync reads every Master Vault page and the DoK and TCO libraries again,
+   * and sends every deck to keyforge.cards again.
+   */
+  start(reason: SyncReason, full = false): boolean {
     if (this.running !== null) {
       return false;
     }
     const ctrl = new AbortController();
     this.ctrl = ctrl;
-    this.running = this.sync(ctrl.signal, reason).finally(() => {
+    this.running = this.sync(ctrl.signal, reason, full).finally(() => {
       this.running = null;
       this.ctrl = null;
       const next = this.queued;
+      const nextFull = this.queuedFull;
       this.queued = null;
+      this.queuedFull = false;
       if (next !== null) {
-        this.start(next);
+        this.start(next, nextFull);
       }
     });
     return true;
@@ -155,6 +187,7 @@ export class Engine {
 
   cancel(): void {
     this.queued = null;
+    this.queuedFull = false;
     this.ctrl?.abort(new Error("Cancelled"));
   }
 
@@ -175,10 +208,10 @@ export class Engine {
     }
   }
 
-  private async sync(signal: AbortSignal, reason: SyncReason): Promise<void> {
+  private async sync(signal: AbortSignal, reason: SyncReason, full: boolean): Promise<void> {
     const { store, now, log } = this.d;
     this.errors = [];
-    log(`sync start: ${reason}`);
+    log(`sync start: ${reason}${full ? " (full)" : ""}`);
     this.d.notify(
       await store.setStatus({
         state: "running",
@@ -186,14 +219,20 @@ export class Engine {
         started: now(),
         heartbeat: now(),
         error: "",
+        account: "",
       }),
     );
     try {
       await this.settingsSync(signal);
       const settings = await store.settings();
       await this.currentMv(signal);
+      if (full) {
+        await this.forget();
+      }
       for (const a of await store.accounts("mv")) {
-        await this.each(a, signal, () => this.mvAccount(a, signal));
+        await this.each(a, signal, () =>
+          full ? this.fullWalk(a, signal) : this.mvAccount(a, signal),
+        );
       }
       for (const t of targets) {
         if (!settings.targets[t]) {
@@ -216,7 +255,23 @@ export class Engine {
       const error = this.errors.map(redact).join("; ");
       log(`sync end${error === "" ? "" : `: ${error}`}`);
       await this.progress("");
-      this.d.notify(await store.setStatus({ state: "idle", finished: now(), error }));
+      this.d.notify(await store.setStatus({ state: "idle", finished: now(), error, account: "" }));
+    }
+  }
+
+  /**
+   * Forget makes the next reads of a full sync start over: the DoK and TCO
+   * libraries are due, and keyforge.cards gets every deck again.
+   */
+  private async forget(): Promise<void> {
+    const { store } = this.d;
+    for (const t of ["dok", "tco"] as const) {
+      for (const a of await store.accounts(t)) {
+        await store.removeMeta(libraryKey(t, a));
+      }
+    }
+    for (const a of await store.accounts("kfc")) {
+      await store.unmarkDone("kfc", a.id, Object.keys(await store.done("kfc", a.id)));
     }
   }
 
@@ -225,6 +280,7 @@ export class Engine {
     if (a.signedOut) {
       return;
     }
+    this.d.notify(await this.d.store.setStatus({ account: accountKey(a) }));
     try {
       await f();
     } catch (e) {
@@ -353,33 +409,13 @@ export class Engine {
     await store.setMeta(key, newest);
   }
 
-  /** Decks returns the Master Vault decks that a target account gets, and the ones that left. */
-  private async decks(settings: Settings, a: Account): Promise<{ want: string[]; gone: string[] }> {
-    const { store } = this.d;
-    const ids = [...(await store.accounts("mv")).map((m) => m.id), legacy];
-    const want = new Set<string>();
-    const gone = new Set<string>();
-    for (const id of sources(settings, accountKey(a), ids)) {
-      for (const d of await store.mvDecks(id)) {
-        want.add(d);
-      }
-      for (const d of await store.gone(id)) {
-        gone.add(d);
-      }
-    }
-    for (const d of want) {
-      gone.delete(d);
-    }
-    return { want: [...want], gone: [...gone] };
-  }
-
   private async target(
     t: Target,
     a: Account,
     settings: Settings,
     signal: AbortSignal,
   ): Promise<void> {
-    const { want, gone } = await this.decks(settings, a);
+    const { want, gone } = await decksFor(this.d.store, settings, a);
     switch (t) {
       case "dok":
         return this.dokAccount(a, want, settings.remove.dok ? gone : [], signal);

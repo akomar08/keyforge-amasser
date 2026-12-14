@@ -1,3 +1,4 @@
+import { build } from "./build.ts";
 import { type Fetch, sleep } from "./http.ts";
 import { dokBase } from "./sites/dok.ts";
 import { normalize } from "./settings.ts";
@@ -6,7 +7,7 @@ import { amasserBase, Kfc } from "./sites/kfc.ts";
 import { Mv, mvBase } from "./sites/mv.ts";
 import { Tco, tcoBase } from "./sites/tco.ts";
 import { type KV, Store } from "./store.ts";
-import { Engine, pace } from "./sync.ts";
+import { decksFor, Engine, pace } from "./sync.ts";
 import {
   type Account,
   type Request,
@@ -191,24 +192,41 @@ const signInTabs = async (s: Settings): Promise<void> => {
 
 const isTarget = (s: Site): s is Target => (targets as readonly Site[]).includes(s);
 
-const synced = async (a: Account): Promise<number | undefined> => {
+/**
+ * Counts returns the deck counts of an account for the Amasser page: the
+ * decks read from a Master Vault account, or the decks that a target account
+ * has of the decks that it gets.
+ */
+const counts = async (
+  a: Account,
+  settings: Settings,
+): Promise<{ synced?: number; expected?: number }> => {
   if (a.site === "mv") {
-    return (await store.mvDecks(a.id)).length;
+    return { synced: (await store.mvDecks(a.id)).length };
   }
-  return isTarget(a.site) ? Object.keys(await store.done(a.site, a.id)).length : undefined;
+  if (!isTarget(a.site)) {
+    return {};
+  }
+  const { want } = await decksFor(store, settings, a);
+  const done = await store.done(a.site, a.id);
+  return { synced: want.filter((id) => done[id] !== undefined).length, expected: want.length };
 };
 
-const state = async (): Promise<State> => ({
-  version: chrome.runtime.getManifest().version,
-  settings: await store.settings(),
-  accounts: await Promise.all(
-    (await store.accounts()).map(async (a) => ({ ...view(a), synced: await synced(a) })),
-  ),
-  status: await store.status(),
-  log: await store.log(),
-});
+const state = async (): Promise<State> => {
+  const settings = await store.settings();
+  return {
+    version: chrome.runtime.getManifest().version,
+    build,
+    settings,
+    accounts: await Promise.all(
+      (await store.accounts()).map(async (a) => ({ ...view(a), ...(await counts(a, settings)) })),
+    ),
+    status: await store.status(),
+    log: await store.log(),
+  };
+};
 
-const start = async (reason: SyncReason): Promise<boolean> => {
+const start = async (reason: SyncReason, full = false): Promise<boolean> => {
   const settings = await store.settings();
   if ((reason === "scan" || reason === "mv-page") && !settings.auto) {
     return false;
@@ -224,7 +242,7 @@ const start = async (reason: SyncReason): Promise<boolean> => {
     return false;
   }
   await signInTabs(settings);
-  return engine.start(reason);
+  return engine.start(reason, full);
 };
 
 const host = (url: string | undefined): string => {
@@ -278,10 +296,23 @@ const handle = async (r: Request): Promise<unknown> => {
       return state();
     }
     case "SYNC_START":
-      return { started: await start(r.reason) };
+      return { started: await start(r.reason, r.full === true) };
     case "CLEAR_LOG":
       await store.clearLog();
       return state();
+    case "RESET": {
+      engine.cancel();
+      await engine.wait().catch(() => {});
+      for (const a of await store.accounts("kfc")) {
+        await kfc.revoke(a.token).catch(() => {});
+      }
+      await store.clear();
+      // The sync area holds the settings of Amasser 1, which init would move back.
+      await chrome.storage.sync.clear();
+      await init();
+      spinIcon(false);
+      return state();
+    }
     case "SYNC_CANCEL": {
       if (engine.busy()) {
         engine.cancel();

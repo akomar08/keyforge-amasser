@@ -426,6 +426,44 @@ describe("targets", () => {
     expect(await r.store.done("tco", "t1")).toEqual({ a: "ok" });
   });
 
+  it("reads every page and the libraries again in a full sync", async () => {
+    const r = rig();
+    const ids = ["a", "b", "c"];
+    await base(r, (s) => (s.targets.tco = true), ids);
+    await r.store.putAccount(account({ site: "tco", id: "t1", token: '"refresh"' }));
+    r.net.on("POST", "https://thecrucible.online/api/account/token", () => ({
+      json: { success: true, token: "acc", user: { id: "t1", username: "amy" } },
+    }));
+    let library = [{ uuid: "a", id: 1 }];
+    r.net.on("GET", /thecrucible.online\/api\/decks\?/, () => ({
+      json: { numDecks: library.length, decks: library },
+    }));
+    r.net.on("POST", "https://thecrucible.online/api/decks/", () => ({ json: { success: true } }));
+    await run(r);
+    // A deck left Master Vault without a transfer, and TCO got a deck elsewhere.
+    ids.splice(2);
+    library = [
+      { uuid: "a", id: 1 },
+      { uuid: "z", id: 2 },
+    ];
+    r.net.calls = [];
+    await run(r);
+    expect(r.net.count("GET", /thecrucible.online\/api\/decks\?/)).toBe(0);
+    expect(r.engine.start("button", true)).toBe(true);
+    await r.engine.wait();
+    expect((await r.store.mvDecks("u1")).sort()).toEqual(["a", "b"]);
+    expect(r.net.count("GET", /thecrucible.online\/api\/decks\?/)).toBe(1);
+    expect(await r.store.done("tco", "t1")).toHaveProperty("z", "ok");
+    expect((await r.store.status()).account).toBe("");
+  });
+
+  it("names the account that the sync works on", async () => {
+    const r = rig();
+    await base(r, () => {});
+    await run(r);
+    expect(r.statuses.map((s) => s.account)).toContain("mv:u1");
+  });
+
   it("keeps the errors of a sync in the log without credentials", async () => {
     const r = rig();
     await withSettings(r, () => {});
