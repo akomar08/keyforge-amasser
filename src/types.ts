@@ -32,7 +32,10 @@ export interface AccountView {
   id: string;
   username: string;
   signedOut: boolean;
-  /** The count of decks that a target account has from the sync. */
+  /**
+   * The count of decks of the account: the decks that the sync read from a
+   * Master Vault account, or the decks that a target account has from it.
+   */
   synced?: number | undefined;
 }
 

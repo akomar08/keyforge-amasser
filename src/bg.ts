@@ -191,8 +191,12 @@ const signInTabs = async (s: Settings): Promise<void> => {
 
 const isTarget = (s: Site): s is Target => (targets as readonly Site[]).includes(s);
 
-const synced = async (a: Account): Promise<number | undefined> =>
-  isTarget(a.site) ? Object.keys(await store.done(a.site, a.id)).length : undefined;
+const synced = async (a: Account): Promise<number | undefined> => {
+  if (a.site === "mv") {
+    return (await store.mvDecks(a.id)).length;
+  }
+  return isTarget(a.site) ? Object.keys(await store.done(a.site, a.id)).length : undefined;
+};
 
 const state = async (): Promise<State> => ({
   version: chrome.runtime.getManifest().version,
