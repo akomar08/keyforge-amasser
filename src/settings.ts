@@ -8,6 +8,7 @@ export const defaults = (): Settings => ({
   remove: { dok: false, tco: false, kfc: false },
   notes: { sync: false, tags: false, winner: "kfc" },
   mapping: {},
+  off: [],
   updatedAt: 0,
 });
 
@@ -49,6 +50,7 @@ export const normalize = (v: unknown): Settings => {
       winner,
     },
     mapping,
+    off: Array.isArray(s["off"]) ? s["off"].filter((x): x is string => typeof x === "string") : [],
     updatedAt: typeof s["updatedAt"] === "number" ? s["updatedAt"] : 0,
   };
 };

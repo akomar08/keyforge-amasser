@@ -2,7 +2,16 @@ import { dokBase } from "./sites/dok.ts";
 import { amasserBase } from "./sites/kfc.ts";
 import { mvBase } from "./sites/mv.ts";
 import { tcoBase } from "./sites/tco.ts";
-import type { Request, Settings, Site, State, Status } from "./types.ts";
+import {
+  type AccountView,
+  accountKey,
+  type Request,
+  type Settings,
+  type Site,
+  type State,
+  type Status,
+  type Target,
+} from "./types.ts";
 
 const quotes = [
   "“Always clear your search history.” -Dr. Escotera",
@@ -75,38 +84,104 @@ const turn = (t: number): void => {
 let frame = 0;
 let spin: ReturnType<typeof setInterval> | null = null;
 
-/** Users shows the accounts of a site, or a sign-in link if it has none. */
+const link = (site: Site, text: string): HTMLAnchorElement => {
+  const a = document.createElement("a");
+  a.href = signIn[site];
+  a.target = "_blank";
+  a.rel = "noopener";
+  a.textContent = text;
+  return a;
+};
+
+/** Name is an account name with its deck count, or a link to sign in again. */
+const name = (a: AccountView): HTMLElement | string => {
+  const count = a.synced === undefined ? "" : ` (${a.synced.toLocaleString()})`;
+  return a.signedOut ? link(a.site, `${a.username} (sign in again)`) : `${a.username}${count}`;
+};
+
+/** Save sends changed settings to the service worker and shows the answer. */
+const save = (change: (s: Settings) => void): void => {
+  if (state === null) {
+    return;
+  }
+  const s = structuredClone(state.settings);
+  change(s);
+  void send<State>({ type: "SET_SETTINGS", settings: s }).then((st) => {
+    state = st;
+    render();
+  });
+};
+
+/** AccountRow is the switch of one account of a target site. */
+const accountRow = (t: Target, a: AccountView, running: boolean): HTMLLabelElement => {
+  const key = accountKey(a);
+  const row = document.createElement("label");
+  row.className = "toggle";
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.checked = state?.settings.off.includes(key) !== true;
+  box.disabled = running || state?.settings.targets[t] !== true;
+  box.addEventListener("change", () =>
+    save((s) => {
+      s.off = s.off.filter((k) => k !== key);
+      if (!box.checked) {
+        s.off.push(key);
+      }
+    }),
+  );
+  const slider = document.createElement("span");
+  slider.className = "toggle-slider";
+  const label = document.createElement("span");
+  label.className = "toggle-label";
+  label.append(name(a));
+  row.append(box, slider, label);
+  return row;
+};
+
+/**
+ * Users shows the accounts of a site: a sign-in link if it has none, the
+ * name after the site if it has one, and a switch on its own line for each
+ * account if it has more.
+ */
 const users = (site: Site): void => {
   const box = el<HTMLSpanElement>(`${site}-username`);
   box.replaceChildren();
   box.style.display = "inline";
+  const list = site === "mv" ? null : el<HTMLDivElement>(`${site}-accounts`);
+  list?.replaceChildren();
   const accounts = state?.accounts.filter((a) => a.site === site) ?? [];
-  const link = (text: string): HTMLAnchorElement => {
-    const a = document.createElement("a");
-    a.href = signIn[site];
-    a.target = "_blank";
-    a.rel = "noopener";
-    a.textContent = text;
-    return a;
-  };
   if (accounts.length === 0) {
-    box.append(": ", link("Login"));
+    box.append(": ", link(site, "Login"));
     return;
   }
-  box.append(": ");
-  accounts.forEach((a, i) => {
-    if (i > 0) {
-      box.append(", ");
-    }
-    const count = a.synced === undefined ? "" : ` (${a.synced.toLocaleString()})`;
-    box.append(a.signedOut ? link(`${a.username} (sign in again)`) : `${a.username}${count}`);
-  });
+  if (site === "mv" || list === null || accounts.length === 1) {
+    box.append(": ");
+    accounts.forEach((a, i) => {
+      if (i > 0) {
+        box.append(", ");
+      }
+      box.append(name(a));
+    });
+    return;
+  }
+  const running = state?.status.state === "running";
+  for (const a of accounts) {
+    list.append(accountRow(site, a, running));
+  }
+};
+
+/** Target turns a site on or off. On, every account of the site syncs again. */
+const target = (s: Settings, t: Target, on: boolean): void => {
+  s.targets[t] = on;
+  if (on) {
+    s.off = s.off.filter((k) => !k.startsWith(`${t}:`));
+  }
 };
 
 const toggles: [string, (s: Settings) => boolean, (s: Settings, v: boolean) => void][] = [
-  ["sync-dok-toggle", (s) => s.targets.dok, (s, v) => (s.targets.dok = v)],
-  ["sync-tco-toggle", (s) => s.targets.tco, (s, v) => (s.targets.tco = v)],
-  ["sync-kfc-toggle", (s) => s.targets.kfc, (s, v) => (s.targets.kfc = v)],
+  ["sync-dok-toggle", (s) => s.targets.dok, (s, v) => target(s, "dok", v)],
+  ["sync-tco-toggle", (s) => s.targets.tco, (s, v) => target(s, "tco", v)],
+  ["sync-kfc-toggle", (s) => s.targets.kfc, (s, v) => target(s, "kfc", v)],
   ["sync-auto-toggle", (s) => s.auto, (s, v) => (s.auto = v)],
   ["link-dok-toggle", (s) => s.links.dok, (s, v) => (s.links.dok = v)],
 ];
@@ -159,15 +234,7 @@ const setup = (): void => {
     quotes[Math.floor(Math.random() * quotes.length)] ?? "";
   for (const [id, , set] of toggles) {
     el<HTMLInputElement>(id).addEventListener("change", (e) => {
-      if (state === null) {
-        return;
-      }
-      const s = structuredClone(state.settings);
-      set(s, (e.target as HTMLInputElement).checked);
-      void send<State>({ type: "SET_SETTINGS", settings: s }).then((st) => {
-        state = st;
-        render();
-      });
+      save((s) => set(s, (e.target as HTMLInputElement).checked));
     });
   }
   el<HTMLButtonElement>("sync-decks").addEventListener("click", () => {

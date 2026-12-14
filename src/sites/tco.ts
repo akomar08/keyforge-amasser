@@ -1,9 +1,15 @@
-import { arr, call, type Fetch, obj, str } from "../http.ts";
+import { arr, AuthError, call, type Fetch, obj, str } from "../http.ts";
 
 export const tcoBase = "https://thecrucible.online";
 
 /** The result of a deck import on The Crucible Online. */
 export type TcoImport = "ok" | "exists" | "rate limit" | "import error" | "invalid id" | "unknown";
+
+/** TcoPageSize is the largest page of the deck list that TCO serves. */
+export const tcoPageSize = 50;
+
+/** TcoTokenAge is how long Amasser uses an access token. TCO tokens last 5 minutes. */
+export const tcoTokenAge = 4 * 60_000;
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -52,35 +58,40 @@ export class Tco {
     } catch {
       // The token is a plain string.
     }
-    const r = obj(
-      await call(
-        this.f,
-        `${tcoBase}/api/account/token`,
-        this.init("POST", null, signal, { token: parsed }),
-      ),
-    );
+    const url = `${tcoBase}/api/account/token`;
+    const r = obj(await call(this.f, url, this.init("POST", null, signal, { token: parsed })));
+    // TCO answers a refresh token that ended with a 200 and success false.
+    if (r["success"] === false || str(r["token"]) === "") {
+      throw new AuthError(401, url, r);
+    }
     const user = obj(r["user"]);
     return { token: str(r["token"]), id: str(user["id"]), username: str(user["username"]) };
   }
 
   /** Library returns the decks of the user: Master Vault ID to TCO ID. */
   async library(token: string, signal?: AbortSignal): Promise<Record<string, string>> {
-    const r = obj(
-      await call(
-        this.f,
-        `${tcoBase}/api/decks?pageSize=100000&page=1`,
-        this.init("GET", token, signal),
-      ),
-    );
     const out: Record<string, string> = {};
-    for (const d of arr(r["decks"])) {
-      const o = obj(d);
-      const id = str(o["uuid"]);
-      if (id !== "") {
-        out[id] = str(o["id"]);
+    for (let page = 1; ; page++) {
+      const r = obj(
+        await call(
+          this.f,
+          `${tcoBase}/api/decks?pageSize=${tcoPageSize}&page=${page}`,
+          this.init("GET", token, signal),
+        ),
+      );
+      const decks = arr(r["decks"]);
+      for (const d of decks) {
+        const o = obj(d);
+        const id = str(o["uuid"]);
+        if (id !== "") {
+          out[id] = str(o["id"]);
+        }
+      }
+      const total = typeof r["numDecks"] === "number" ? r["numDecks"] : 0;
+      if (decks.length < tcoPageSize || page * tcoPageSize >= total) {
+        return out;
       }
     }
-    return out;
   }
 
   async import(

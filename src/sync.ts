@@ -4,7 +4,7 @@ import { sources } from "./settings.ts";
 import { type Dok } from "./sites/dok.ts";
 import { type Kfc } from "./sites/kfc.ts";
 import { type Mv, mvPageSize, type Transfer } from "./sites/mv.ts";
-import { type Tco } from "./sites/tco.ts";
+import { type Tco, tcoTokenAge } from "./sites/tco.ts";
 import { legacy, type Store } from "./store.ts";
 import {
   type Account,
@@ -191,6 +191,9 @@ export class Engine {
           continue;
         }
         for (const a of await store.accounts(t)) {
+          if (settings.off.includes(accountKey(a))) {
+            continue;
+          }
           await this.each(a, signal, () => this.target(t, a, settings, signal));
         }
       }
@@ -445,11 +448,33 @@ export class Engine {
     signal: AbortSignal,
   ): Promise<void> {
     const { store, tco } = this.d;
-    const { token } = await tco.access(a.token, signal);
+    // An access token lasts 5 minutes and the imports wait 5 minutes each, so
+    // get a new token when the one in hand is old or TCO refuses it.
+    let token = "";
+    let at = 0;
+    const fresh = async (): Promise<string> => {
+      if (token === "" || this.d.now() - at > tcoTokenAge) {
+        token = (await tco.access(a.token, signal)).token;
+        at = this.d.now();
+      }
+      return token;
+    };
+    const retry = async <T>(f: (t: string) => Promise<T>): Promise<T> => {
+      try {
+        return await f(await fresh());
+      } catch (e) {
+        if (!(e instanceof AuthError)) {
+          throw e;
+        }
+        token = "";
+        return f(await fresh());
+      }
+    };
+    await fresh();
     await store.adoptLegacy("tco", a.id);
     if (await this.libraryDue("tco", a)) {
       await this.progress(`${siteNames.tco} ${a.username}: reading the library`);
-      const lib = await tco.library(token, signal);
+      const lib = await retry((t) => tco.library(t, signal));
       await store.markDone(
         "tco",
         a.id,
@@ -462,7 +487,7 @@ export class Engine {
     const todo = want.filter((id) => done[id] === undefined);
     const backoffKey = `tco.backoff.${a.id}`;
     for (const [i, id] of todo.entries()) {
-      const r = await tco.import(token, id, signal);
+      const r = await retry((t) => tco.import(t, id, signal));
       let backoff = (await store.meta<number>(backoffKey)) ?? 1;
       if (r.result === "rate limit") {
         backoff = Math.min(backoff * 2, this.p.tcoMaxBackoff);
@@ -486,7 +511,7 @@ export class Engine {
     for (const id of gone.filter((g) => done[g] === "ok")) {
       const tcoId = ids[id];
       if (tcoId !== undefined && tcoId !== "") {
-        await tco.remove(token, tcoId, signal);
+        await retry((t) => tco.remove(t, tcoId, signal));
       }
       await store.unmarkDone("tco", a.id, [id]);
     }

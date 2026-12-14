@@ -61,6 +61,8 @@ export interface Settings {
    * key ("dok:123"). A target account with no entry gets all of them.
    */
   mapping: Record<string, string[]>;
+  /** The target accounts that do not sync, by account key ("tco:123"). */
+  off: string[];
   /** The time of the last change, in ms since the epoch. */
   updatedAt: number;
 }

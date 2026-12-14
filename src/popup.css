@@ -230,7 +230,13 @@ a.button {
 /* popup.ts turns the two gradients: they follow the mouse, and spin while
    a sync runs, the page one way and the panel the other way. */
 
-.toggle-user a {
+/* A site with two or more accounts has a switch for each account under it. */
+.accounts .toggle {
+  margin: 8px 0 0 26px;
+}
+
+.toggle-user a,
+.accounts a {
   color: var(--color-yellow);
 }
 

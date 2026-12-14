@@ -338,6 +338,91 @@ describe("targets", () => {
     expect((await r.store.done("tco", "t1"))[b]).toBe("ok");
   });
 
+  it("reads every page of the TCO library", async () => {
+    const r = rig();
+    const ids = deckIds(60);
+    await base(r, (s) => (s.targets.tco = true), ids);
+    await r.store.putAccount(account({ site: "tco", id: "t1", token: '"refresh"' }));
+    r.net.on("POST", "https://thecrucible.online/api/account/token", () => ({
+      json: { success: true, token: "acc", user: { id: "t1", username: "amy" } },
+    }));
+    r.net.on("GET", /thecrucible.online\/api\/decks\?/, (c) => {
+      const u = new URL(c.url);
+      expect(u.searchParams.get("pageSize")).toBe("50");
+      const page = Number(u.searchParams.get("page"));
+      return {
+        json: {
+          numDecks: ids.length,
+          decks: ids.slice((page - 1) * 50, page * 50).map((uuid, i) => ({ uuid, id: i })),
+        },
+      };
+    });
+    await run(r);
+    expect(r.net.count("GET", /thecrucible.online\/api\/decks\?/)).toBe(2);
+    expect(r.net.count("POST", "https://thecrucible.online/api/decks/")).toBe(0);
+    expect(Object.keys(await r.store.done("tco", "t1"))).toHaveLength(60);
+  });
+
+  it("gets a new TCO access token when TCO refuses the old one", async () => {
+    const r = rig();
+    await base(r, (s) => (s.targets.tco = true), ["a", "b"]);
+    await r.store.putAccount(account({ site: "tco", id: "t1", token: '"refresh"' }));
+    let n = 0;
+    r.net.on("POST", "https://thecrucible.online/api/account/token", () => ({
+      json: { success: true, token: `acc${++n}`, user: { id: "t1", username: "amy" } },
+    }));
+    r.net.on("GET", /thecrucible.online\/api\/decks\?/, () => ({ json: { decks: [] } }));
+    r.net.on("POST", "https://thecrucible.online/api/decks/", (c) =>
+      c.auth === "Bearer acc1"
+        ? { status: 401, json: { message: "Unauthorized" } }
+        : { json: { success: true, deck: { id: 9 } } },
+    );
+    await run(r);
+    expect(n).toBe(2);
+    expect(await r.store.done("tco", "t1")).toEqual({ a: "ok", b: "ok" });
+    const [got] = await r.store.accounts("tco");
+    expect(got?.signedOut).toBe(false);
+  });
+
+  it("skips a target account that is turned off", async () => {
+    const r = rig();
+    await base(
+      r,
+      (s) => {
+        s.targets.tco = true;
+        s.off = ["tco:t2"];
+      },
+      ["a"],
+    );
+    await r.store.putAccount(account({ site: "tco", id: "t1", token: '"r1"' }));
+    await r.store.putAccount(account({ site: "tco", id: "t2", token: '"r2"' }));
+    const asked: unknown[] = [];
+    r.net.on("POST", "https://thecrucible.online/api/account/token", (c) => {
+      asked.push((c.body as { token: unknown }).token);
+      return { json: { token: "acc", user: { id: "t1", username: "amy" } } };
+    });
+    r.net.on("GET", /thecrucible.online\/api\/decks\?/, () => ({ json: { decks: [] } }));
+    r.net.on("POST", "https://thecrucible.online/api/decks/", () => ({
+      json: { success: true, deck: { id: 9 } },
+    }));
+    await run(r);
+    expect(asked).toEqual(["r1"]);
+    expect(await r.store.done("tco", "t2")).toEqual({});
+  });
+
+  it("signs out a TCO account whose refresh token ended", async () => {
+    const r = rig();
+    await base(r, (s) => (s.targets.tco = true), ["a"]);
+    await r.store.putAccount(account({ site: "tco", id: "t1", token: '"refresh"' }));
+    r.net.on("POST", "https://thecrucible.online/api/account/token", () => ({
+      json: { success: false, message: "Invalid refresh token" },
+    }));
+    await run(r);
+    const [got] = await r.store.accounts("tco");
+    expect(got?.signedOut).toBe(true);
+    expect(r.net.count("POST", "https://thecrucible.online/api/decks/")).toBe(0);
+  });
+
   it("follows the mapping of Master Vault accounts to a target account", async () => {
     const r = rig();
     await base(r, (s) => {
