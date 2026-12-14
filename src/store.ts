@@ -43,6 +43,8 @@ export class Store {
   private readonly kv: KV;
   /** The last account write: each write waits for it, so none is lost. */
   private accountWrite: Promise<unknown> = Promise.resolve();
+  /** The last log write, for the same reason. */
+  private logWrite: Promise<unknown> = Promise.resolve();
 
   constructor(kv: KV) {
     this.kv = kv;
@@ -191,19 +193,33 @@ export class Store {
     await this.kv.set({ [`ids.${target}.${account}`]: all });
   }
 
-  /** Log returns the kept errors, the newest first. */
+  /** Log returns the sync log, the newest line first. */
   async log(): Promise<LogEntry[]> {
     const v = (await this.kv.get("log"))["log"];
     return Array.isArray(v) ? (v as LogEntry[]) : [];
   }
 
-  /** AddLog keeps errors with their credentials taken out, at most 100. */
-  async addLog(at: number, texts: string[]): Promise<void> {
-    if (texts.length === 0) {
-      return;
+  /** AddLog keeps the errors of a sync, with their credentials taken out. */
+  addLog(at: number, texts: string[]): Promise<void> {
+    return this.append(texts.map((t) => ({ at, text: t, error: true })));
+  }
+
+  /** Note keeps one line of what a sync does, with its credentials taken out. */
+  note(at: number, text: string): Promise<void> {
+    return this.append([{ at, text }]);
+  }
+
+  /** Append keeps the newest 500 lines of the log. */
+  private append(entries: LogEntry[]): Promise<void> {
+    if (entries.length === 0) {
+      return Promise.resolve();
     }
-    const fresh = texts.map((t) => ({ at, text: redact(t) }));
-    await this.kv.set({ log: [...fresh, ...(await this.log())].slice(0, 100) });
+    const fresh = entries.map((e) => ({ ...e, text: redact(e.text) })).reverse();
+    const write = this.logWrite.then(async () => {
+      await this.kv.set({ log: [...fresh, ...(await this.log())].slice(0, 500) });
+    });
+    this.logWrite = write.catch(() => {});
+    return write;
   }
 
   /** Clear removes all the data of Amasser: accounts, settings and sync records. */

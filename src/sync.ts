@@ -288,6 +288,7 @@ export class Engine {
       return;
     }
     this.d.notify(await this.d.store.setStatus({ account: accountKey(a) }));
+    this.d.log(`${siteNames[a.site]} ${a.username}: start`);
     try {
       await f();
     } catch (e) {
@@ -357,6 +358,7 @@ export class Engine {
         known.add(id);
       }
       await this.progress(`${siteNames.mv} ${a.username}: page ${page}`);
+      this.d.log(`${siteNames.mv} ${a.username}: page ${page}, ${fresh.length} new decks`);
       if (ids.length < mvPageSize || (!first && fresh.length === 0)) {
         break;
       }
@@ -442,6 +444,7 @@ export class Engine {
     const { store, dok } = this.d;
     await this.progress(`${siteNames.dok} ${a.username}: reading the library`);
     const lib = await dok.library(a.token, a.username, signal);
+    this.d.log(`${siteNames.dok} ${a.username}: the library has ${lib.length} decks`);
     await store.markDone("dok", a.id, Object.fromEntries(lib.map((d) => [d.keyforgeId, "ok"])));
     await store.addSiteIds("dok", a.id, Object.fromEntries(lib.map((d) => [d.keyforgeId, d.id])));
     await store.setMeta(libraryKey("dok", a), this.d.now());
@@ -461,6 +464,9 @@ export class Engine {
     }
     const done = await store.done("dok", a.id);
     const todo = want.filter((id) => done[id] === undefined);
+    this.d.log(
+      `${siteNames.dok} ${a.username}: ${want.length} decks wanted, ${todo.length} to import`,
+    );
     for (const [i, id] of todo.entries()) {
       let r = await dok.import(a.token, id, signal);
       for (let attempt = 1; r === "retry" && attempt <= 5; attempt++) {
@@ -472,6 +478,9 @@ export class Engine {
           `${siteNames.dok} ${a.username}: rate limit, ${todo.length - i} decks left`,
         );
         break;
+      }
+      if (r !== "ok") {
+        this.d.log(`${siteNames.dok} ${a.username}: ${id}: ${r}`);
       }
       await store.markDone("dok", a.id, { [id]: r });
       await this.progress(`${siteNames.dok} ${a.username}: ${i + 1}/${todo.length}`);
@@ -528,6 +537,9 @@ export class Engine {
     if (await this.libraryDue("tco", a)) {
       await this.progress(`${siteNames.tco} ${a.username}: reading the library`);
       const lib = await retry((t) => tco.library(t, signal));
+      this.d.log(
+        `${siteNames.tco} ${a.username}: the library has ${Object.keys(lib).length} decks`,
+      );
       await store.markDone(
         "tco",
         a.id,
@@ -538,9 +550,16 @@ export class Engine {
     }
     const done = await store.done("tco", a.id);
     const todo = want.filter((id) => done[id] === undefined);
+    this.d.log(
+      `${siteNames.tco} ${a.username}: ${want.length} decks wanted, ${todo.length} to import`,
+    );
     const backoffKey = `tco.backoff.${a.id}`;
     for (const [i, id] of todo.entries()) {
       const r = await retry((t) => tco.import(t, id, signal));
+      this.d.log(
+        `${siteNames.tco} ${a.username}: ${i + 1}/${todo.length} ${id}: ${r.result}` +
+          (r.message === "" ? "" : ` (${r.message})`),
+      );
       let backoff = (await store.meta<number>(backoffKey)) ?? 1;
       if (r.result === "rate limit") {
         backoff = Math.min(backoff * 2, this.p.tcoMaxBackoff);
@@ -579,6 +598,9 @@ export class Engine {
     const { store, kfc } = this.d;
     const done = await store.done("kfc", a.id);
     const todo = want.filter((id) => done[id] === undefined);
+    this.d.log(
+      `${siteNames.kfc} ${a.username}: ${want.length} decks wanted, ${todo.length} to add`,
+    );
     for (let i = 0; i < todo.length; i += 500) {
       const batch = todo.slice(i, i + 500);
       await kfc.mine(a.token, batch, signal);

@@ -98,7 +98,7 @@ export class Tco {
     token: string,
     deckId: string,
     signal?: AbortSignal,
-  ): Promise<{ result: TcoImport; id: string }> {
+  ): Promise<{ result: TcoImport; id: string; message: string }> {
     const r = obj(
       await call(
         this.f,
@@ -109,21 +109,22 @@ export class Tco {
     const msg = str(r["message"]);
     const id = str(obj(r["deck"])["id"]);
     if (r["success"] === true) {
-      return { result: "ok", id };
+      return { result: "ok", id, message: msg };
     }
     if (msg === "Deck already exists.") {
-      return { result: "exists", id };
+      return { result: "exists", id, message: msg };
     }
     if (
       msg.includes("Cannot read properties of undefined (reading 'house')") ||
       msg.includes("This deck is from a future expansion")
     ) {
-      return { result: "import error", id };
+      return { result: "import error", id, message: msg };
     }
     if (msg === "Invalid response from Api. Please try again later.") {
-      return { result: uuid.test(deckId) ? "rate limit" : "invalid id", id };
+      return { result: uuid.test(deckId) ? "rate limit" : "invalid id", id, message: msg };
     }
-    return { result: "unknown", id };
+    // Keep the whole answer of an unknown result for the log.
+    return { result: "unknown", id, message: msg === "" ? JSON.stringify(r).slice(0, 300) : msg };
   }
 
   async remove(token: string, tcoId: string, signal?: AbortSignal): Promise<void> {

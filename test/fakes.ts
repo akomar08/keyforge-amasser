@@ -133,7 +133,7 @@ export const rig = (): Rig => {
       mvToken: () => Promise.resolve(mvToken.value),
       now: () => (clock += 1),
       sleep: (_ms, signal) => (signal.aborted ? Promise.reject(signal.reason) : Promise.resolve()),
-      log: () => {},
+      log: (text) => void store.note(clock, text),
       notify: (s) => statuses.push(s),
     },
     fastPace,

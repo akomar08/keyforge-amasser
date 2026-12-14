@@ -44,7 +44,34 @@ const spinIcon = (on: boolean): void => {
 };
 
 const store = new Store(chrome.storage.local as unknown as KV);
-const f: Fetch = (url, init) => fetch(url, init);
+const note = (text: string): void => {
+  console.debug(`KFA: ${text}`);
+  void store.note(Date.now(), text).catch(() => {});
+};
+
+// path is the host and path of a URL, for the log: the query can hold a token.
+const path = (url: string): string => {
+  try {
+    const u = new URL(url);
+    return u.host + u.pathname;
+  } catch {
+    return "?";
+  }
+};
+
+/** F is fetch with a log line for each request: its status and its time. */
+const f: Fetch = async (url, init) => {
+  const method = init?.method ?? "GET";
+  const t = Date.now();
+  try {
+    const r = await fetch(url, init);
+    note(`${method} ${path(url)}: ${r.status} in ${Date.now() - t} ms`);
+    return r;
+  } catch (e) {
+    note(`${method} ${path(url)}: ${e instanceof Error ? e.message : String(e)}`);
+    throw e;
+  }
+};
 const kfc = new Kfc(f);
 const dok = new Dok(f);
 const tco = new Tco(f);
@@ -64,7 +91,7 @@ const engine = new Engine({
   },
   now: Date.now,
   sleep,
-  log: (msg) => console.debug(`KFA: ${msg}`),
+  log: note,
   notify: (status) => {
     chrome.runtime.sendMessage({ type: "STATUS", status }).catch(() => {});
     spinIcon(status.state === "running");

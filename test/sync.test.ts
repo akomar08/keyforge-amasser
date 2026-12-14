@@ -484,12 +484,33 @@ describe("targets", () => {
     await r.store.putAccount(account({ site: "mv", id: "u1" }));
     r.net.on("GET", /\/api\/users\/v2\/u1\/decks\//, () => ({ status: 500, json: {} }));
     await run(r);
-    const log = await r.store.log();
+    const log = (await r.store.log()).filter((e) => e.error === true);
     expect(log).toHaveLength(1);
     expect(log[0]?.text).toContain("HTTP 500");
     expect(log[0]?.text).not.toMatch(/page=|tok-u1/);
     await r.store.clearLog();
     expect(await r.store.log()).toEqual([]);
+  });
+
+  it("logs what a TCO sync does, with the answer of an unknown import", async () => {
+    const r = rig();
+    await base(r, (s) => (s.targets.tco = true), ["a"]);
+    await r.store.putAccount(account({ site: "tco", id: "t1", token: '"refresh"' }));
+    r.net.on("POST", "https://thecrucible.online/api/account/token", () => ({
+      json: { success: true, token: "acc", user: { id: "t1", username: "amy" } },
+    }));
+    r.net.on("GET", /thecrucible.online\/api\/decks\?/, () => ({
+      json: { numDecks: 0, decks: [] },
+    }));
+    r.net.on("POST", "https://thecrucible.online/api/decks/", () => ({
+      json: { success: false, message: "Something new" },
+    }));
+    await run(r);
+    const text = (await r.store.log()).map((e) => e.text).join("\n");
+    expect(text).toContain("The Crucible Online t1: the library has 0 decks");
+    expect(text).toContain("The Crucible Online t1: 1 decks wanted, 1 to import");
+    expect(text).toContain("The Crucible Online t1: 1/1 a: unknown (Something new)");
+    expect(text).not.toContain("acc");
   });
 
   it("signs out a TCO account whose refresh token ended", async () => {

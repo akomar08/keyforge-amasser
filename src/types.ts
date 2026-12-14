@@ -105,10 +105,12 @@ export type Request =
 
 export type SyncReason = "button" | "alarm" | "scan" | "mv-page" | "settings" | "signin";
 
-/** LogEntry is one error of a sync, with the credentials taken out. */
+/** LogEntry is one line of the sync log, with the credentials taken out. */
 export interface LogEntry {
   at: number;
   text: string;
+  /** Whether the line is an error of the sync. */
+  error?: boolean;
 }
 
 /** The state that the Amasser page shows. */
@@ -119,7 +121,7 @@ export interface State {
   settings: Settings;
   accounts: AccountView[];
   status: Status;
-  /** The newest errors first. */
+  /** The sync log, the newest line first. */
   log: LogEntry[];
 }
 
