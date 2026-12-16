@@ -382,9 +382,42 @@ describe("targets", () => {
       };
     });
     await run(r);
-    expect(r.net.count("GET", /thecrucible.online\/api\/decks\?/)).toBe(3);
+    // The count is 7 more than the decks, so a second pass reads by name.
+    expect(r.net.count("GET", /thecrucible.online\/api\/decks\?/)).toBe(6);
     expect(r.net.count("POST", "https://thecrucible.online/api/decks/")).toBe(0);
     expect(Object.keys(await r.store.done("tco", "t1"))).toHaveLength(120);
+  });
+
+  it("reads the TCO library by name when a deck moves between two pages", async () => {
+    const r = rig();
+    const ids = deckIds(100);
+    await base(r, (s) => (s.targets.tco = true), ids);
+    await r.store.putAccount(account({ site: "tco", id: "t1", token: '"refresh"' }));
+    r.net.on("POST", "https://thecrucible.online/api/account/token", () => ({
+      json: { success: true, token: "acc", user: { id: "t1", username: "amy" } },
+    }));
+    r.net.on("GET", /thecrucible.online\/api\/decks\?/, (c) => {
+      const q = new URL(c.url).searchParams;
+      expect(q.get("sortDir")).toBe("asc");
+      expect(q.get("filter")).toBe("[]");
+      const page = Number(q.get("page"));
+      // By last change, page 2 repeats the last deck of page 1, so one deck
+      // is never on a page.
+      const start = q.get("sort") === "name" ? (page - 1) * 50 : (page - 1) * 49;
+      return {
+        json: {
+          numDecks: String(ids.length),
+          decks: ids.slice(start, start + 50).map((uuid, i) => ({ uuid, id: i })),
+        },
+      };
+    });
+    await run(r);
+    expect(r.net.count("GET", /sort=lastUpdated/)).toBe(2);
+    expect(r.net.count("GET", /sort=name/)).toBe(2);
+    expect(r.net.count("POST", "https://thecrucible.online/api/decks/")).toBe(0);
+    expect(Object.keys(await r.store.done("tco", "t1"))).toHaveLength(100);
+    const text = (await r.store.log()).map((e) => e.text).join("\n");
+    expect(text).toContain("the library has 100 decks (TCO counts 100)");
   });
 
   it("gets a new TCO access token when TCO refuses the old one", async () => {
@@ -434,11 +467,11 @@ describe("targets", () => {
     expect(await r.store.done("tco", "t2")).toEqual({});
   });
 
-  it("reads the TCO library again after the 50-deck reads", async () => {
+  it("reads the TCO library again after the older reads", async () => {
     const r = rig();
     await base(r, (s) => (s.targets.tco = true), ["a"]);
     await r.store.putAccount(account({ site: "tco", id: "t1", token: '"refresh"' }));
-    await r.store.setMeta("library.tco.t1", 999_999_999);
+    await r.store.setMeta("library.tco.v3.t1", 999_999_999);
     r.net.on("POST", "https://thecrucible.online/api/account/token", () => ({
       json: { token: "acc", user: { id: "t1", username: "amy" } },
     }));

@@ -22,11 +22,11 @@ import {
 /** The pace of the calls to each site, in ms. */
 /**
  * LibraryKey names the time of the last library read of an account. The
- * TCO key has a version: reads before it saw only the first 50 decks, so
- * each TCO account reads its library again once.
+ * TCO key has a version: older reads missed decks, so each TCO account
+ * reads its library again once.
  */
 const libraryKey = (t: Target, a: Account): string =>
-  t === "tco" ? `library.tco.v3.${a.id}` : `library.${t}.${a.id}`;
+  t === "tco" ? `library.tco.v4.${a.id}` : `library.${t}.${a.id}`;
 
 export interface Pace {
   mvPage: number;
@@ -536,9 +536,10 @@ export class Engine {
     await store.adoptLegacy("tco", a.id);
     if (await this.libraryDue("tco", a)) {
       await this.progress(`${siteNames.tco} ${a.username}: reading the library`);
-      const lib = await retry((t) => tco.library(t, signal));
+      const { decks: lib, total } = await retry((t) => tco.library(t, signal));
       this.d.log(
-        `${siteNames.tco} ${a.username}: the library has ${Object.keys(lib).length} decks`,
+        `${siteNames.tco} ${a.username}: the library has ${Object.keys(lib).length} decks` +
+          ` (TCO counts ${total})`,
       );
       await store.markDone(
         "tco",

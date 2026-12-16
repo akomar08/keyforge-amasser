@@ -68,16 +68,45 @@ export class Tco {
     return { token: str(r["token"]), id: str(user["id"]), username: str(user["username"]) };
   }
 
-  /** Library returns the decks of the user: Master Vault ID to TCO ID. */
-  async library(token: string, signal?: AbortSignal): Promise<Record<string, string>> {
+  /**
+   * Library returns the decks of the user: Master Vault ID to TCO ID, and the
+   * count that TCO gives. TCO pages with an offset on a sort key that is not
+   * unique, so a deck can move between two pages. The read sorts by the
+   * oldest change first, so a deck that changes during the read goes to the
+   * end. If the read finds fewer decks than the count, it reads again by name.
+   */
+  async library(
+    token: string,
+    signal?: AbortSignal,
+  ): Promise<{ decks: Record<string, string>; total: number }> {
     const out: Record<string, string> = {};
-    for (let page = 1; ; page++) {
+    let total = 0;
+    for (const sort of ["lastUpdated", "name"]) {
+      total = await this.libraryPass(token, sort, out, signal);
+      if (Object.keys(out).length >= total) {
+        break;
+      }
+    }
+    return { decks: out, total };
+  }
+
+  private async libraryPass(
+    token: string,
+    sort: string,
+    out: Record<string, string>,
+    signal?: AbortSignal,
+  ): Promise<number> {
+    let total = 0;
+    for (let page = 1; page <= 1000; page++) {
+      const q = new URLSearchParams({
+        filter: "[]",
+        page: String(page),
+        pageSize: String(tcoPageSize),
+        sort,
+        sortDir: "asc",
+      });
       const r = obj(
-        await call(
-          this.f,
-          `${tcoBase}/api/decks?pageSize=${tcoPageSize}&page=${page}`,
-          this.init("GET", token, signal),
-        ),
+        await call(this.f, `${tcoBase}/api/decks?${q}`, this.init("GET", token, signal)),
       );
       const decks = arr(r["decks"]);
       for (const d of decks) {
@@ -88,15 +117,12 @@ export class Tco {
         }
       }
       // TCO sends numDecks as a string since its 2026-12 update.
-      const total = Number(r["numDecks"]) || 0;
-      if (
-        decks.length < tcoPageSize ||
-        (total > 0 && page * tcoPageSize >= total) ||
-        page >= 1000
-      ) {
-        return out;
+      total = Number(r["numDecks"]) || 0;
+      if (decks.length === 0 || page * tcoPageSize >= total) {
+        break;
       }
     }
+    return total;
   }
 
   async import(
