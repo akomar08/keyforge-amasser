@@ -130,6 +130,15 @@ jobs:
               exit 1
             fi
           }
+          # A rerun skips a version that the store already has, published or
+          # in review.
+          store "$item:fetchStatus"
+          if jq -e --arg v "$VERSION" \
+            '[.publishedItemRevisionStatus, .submittedItemRevisionStatus]
+             | map(.distributionChannels[]?.crxVersion) | index($v)' store.json >/dev/null; then
+            echo "The Chrome Web Store already has $VERSION: nothing to upload."
+            exit 0
+          fi
           store -X POST -T "keyforge-amasser-$VERSION.zip" "$upload"
           state=$(jq -r .uploadState store.json)
           for _ in $(seq 30); do
@@ -152,6 +161,13 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         # npx refuses to run in a pnpm project, so run it outside the checkout.
         run: |
+          # A rerun skips a version that AMO already has, listed or in review.
+          code=$(curl -sS -o /dev/null -w '%{http_code}' \
+            "https://addons.mozilla.org/api/v5/addons/addon/keyforge-amasser/versions/v$VERSION/")
+          if [ "$code" = 200 ]; then
+            echo "Firefox Add-ons already has $VERSION: nothing to submit."
+            exit 0
+          fi
           cd "$RUNNER_TEMP"
           npx --yes web-ext@8 sign \
             --source-dir "$GITHUB_WORKSPACE/firefox" \
