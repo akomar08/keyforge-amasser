@@ -145,8 +145,9 @@ jobs:
           store -H "Content-Type: application/json" -X POST -d '{}' "$item:publish"
 
       # Do not wait for the AMO review: the listing updates when it passes.
+      # A failed Chrome Web Store step does not stop this store.
       - name: Firefox Add-ons
-        if: steps.version.outputs.publish == 'true'
+        if: ${{ !cancelled() && steps.version.outputs.publish == 'true' && steps.secrets.outcome == 'success' }}
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
