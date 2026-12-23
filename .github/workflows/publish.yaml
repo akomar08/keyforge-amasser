@@ -1,0 +1,166 @@
+# Publish the extension to the Chrome Web Store and to Firefox Add-ons when a
+# push to main changes the version in manifest.json (ADR 0005). Make the
+# version commit with `vp run release <version>`. A manual run publishes the
+# version in manifest.json again, for a failed store step.
+
+name: Publish
+
+on:
+  push:
+    branches: [main]
+    paths: [manifest.json]
+  workflow_dispatch:
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+env:
+  CWS_ITEM: nmlpikoganplgciecgaboddhndemaohl
+  GCP_PROJECT: mklv-infrastructure
+  PUBLISH_SA: amasser-publish@mklv-infrastructure.iam.gserviceaccount.com
+  WIF_PROVIDER: projects/443065563587/locations/global/workloadIdentityPools/github/providers/github-oidc
+
+jobs:
+  extension:
+    name: Extension
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+
+      # A push publishes only when the version changed. A docs change to the
+      # manifest, such as a new permission text, does not.
+      - name: Version
+        id: version
+        run: |
+          version=$(jq -r .version manifest.json)
+          previous=$(git show HEAD^:manifest.json 2>/dev/null | jq -r .version || true)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$version" != "$previous" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "Publishing $version (previous $previous)"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "The version is still $version: nothing to publish."
+          fi
+
+      - name: Vite+ Setup
+        if: steps.version.outputs.publish == 'true'
+        uses: voidzero-dev/setup-vp@v1.23.1
+        with:
+          cache: true
+
+      - name: Check and Pack
+        if: steps.version.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          vp install
+          vp check
+          vp test
+          vp run pack
+          git archive --format=zip -o "keyforge-amasser-$VERSION-source.zip" HEAD
+          # web-ext signs a folder, so give it the same files as the zip.
+          mkdir firefox
+          unzip -q "keyforge-amasser-$VERSION.zip" -d firefox
+
+      - name: GitHub Release
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          tag="ext-v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" --clobber "keyforge-amasser-$VERSION.zip" "keyforge-amasser-$VERSION-source.zip"
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" --title "Amasser $VERSION" \
+              --notes "Amasser $VERSION for the Chrome Web Store and Firefox Add-ons." \
+              "keyforge-amasser-$VERSION.zip" "keyforge-amasser-$VERSION-source.zip"
+          fi
+
+      - name: GCP Authn
+        if: steps.version.outputs.publish == 'true'
+        id: gcp
+        uses: google-github-actions/auth@v3
+        with:
+          service_account: ${{ env.PUBLISH_SA }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+
+      - name: Secrets
+        if: steps.version.outputs.publish == 'true'
+        id: secrets
+        run: |
+          json=$(gcloud secrets versions access latest --secret=amasser --project="$GCP_PROJECT")
+          for key in AMO_JWT_ISSUER AMO_JWT_SECRET CWS_PUBLISHER_ID; do
+            value=$(jq -r --arg k "$key" '.[$k] // ""' <<<"$json")
+            if [ -z "$value" ] || [ "$value" = unset ]; then
+              echo "::error::$key is not set in secrets/amasser.sops.json of the infrastructure repository"
+              exit 1
+            fi
+            echo "::add-mask::$value"
+            echo "$key=$value" >> "$GITHUB_ENV"
+          done
+
+      - name: Chrome Web Store
+        if: steps.version.outputs.publish == 'true'
+        env:
+          TOKEN: ${{ steps.gcp.outputs.access_token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          item="https://chromewebstore.googleapis.com/v2/publishers/$CWS_PUBLISHER_ID/items/$CWS_ITEM"
+          upload="https://chromewebstore.googleapis.com/upload/v2/publishers/$CWS_PUBLISHER_ID/items/$CWS_ITEM:upload"
+          auth="Authorization: Bearer $TOKEN"
+          state=$(curl -fsS -H "$auth" -X POST -T "keyforge-amasser-$VERSION.zip" "$upload" | tee /dev/stderr | jq -r .uploadState)
+          for _ in $(seq 30); do
+            [ "$state" != IN_PROGRESS ] && break
+            sleep 10
+            state=$(curl -fsS -H "$auth" "$item:fetchStatus" | jq -r .lastAsyncUploadState)
+          done
+          if [ "$state" != SUCCEEDED ]; then
+            echo "::error::The Chrome Web Store upload ended as $state"
+            exit 1
+          fi
+          curl -fsS -H "$auth" -H "Content-Type: application/json" -X POST -d '{}' "$item:publish" | tee /dev/stderr
+
+      # Do not wait for the AMO review: the listing updates when it passes.
+      - name: Firefox Add-ons
+        if: steps.version.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          npx --yes web-ext@8 sign \
+            --source-dir firefox \
+            --artifacts-dir web-ext-artifacts \
+            --channel listed \
+            --upload-source-code "keyforge-amasser-$VERSION-source.zip" \
+            --approval-timeout 0 \
+            --api-key "$AMO_JWT_ISSUER" \
+            --api-secret "$AMO_JWT_SECRET"
+
+      - name: Discord
+        if: always() && steps.version.outputs.publish == 'true' && steps.gcp.outcome == 'success'
+        env:
+          FAILED: ${{ job.status != 'success' }}
+          VERSION: ${{ steps.version.outputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          webhook=$(gcloud secrets versions access latest --secret=discord --project="$GCP_PROJECT" | jq -r .DEPLOYS_WEBHOOK_URL)
+          echo "::add-mask::$webhook"
+          if [ "$FAILED" = true ]; then
+            title="❌ Amasser $VERSION publish failed"
+            color=15158332
+          else
+            title="✅ Amasser $VERSION sent to the Chrome Web Store and Firefox Add-ons"
+            color=3066993
+          fi
+          jq -n --arg title "$title" --arg url "$RUN_URL" --argjson color "$color" \
+            '{embeds: [{title: $title, url: $url, description: "The stores review it before it goes live.", color: $color}]}' |
+            curl -fsS -H 'Content-Type: application/json' -d @- "$webhook"

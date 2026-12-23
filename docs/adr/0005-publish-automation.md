@@ -83,15 +83,17 @@ project-standards stay as they are.**
 
 ### Secrets
 
-- Add `secrets/amasser.sops.json` to the infrastructure repository:
-  - the AMO JWT issuer and secret
-  - the keystore (base64), its password and the key alias and password
-  - later, nothing for Play if WIF works for the Play API, else a service
-    account key
-- Add Actions secrets support to the GitHub repositories module of the
-  infrastructure repository. CI applies the infrastructure repository. The
-  user approves the change.
-- The Chrome Web Store needs no stored secret. It uses WIF.
+- The publish job signs in through WIF as `amasser-publish`. Only this
+  repository can use the account. The infrastructure stack
+  `gcp/apps/keyforge-amasser` makes it.
+- `secrets/amasser.sops.json` in the infrastructure repository holds the AMO
+  JWT issuer and secret and the Chrome Web Store publisher ID. CI syncs it to
+  the Secret Manager secret `amasser`, which the job reads. This replaces
+  GitHub Actions secrets, so the GitHub module needs no change.
+- Later, the keystore (base64), its password and the key alias go in the same
+  file.
+- The Chrome Web Store needs no stored secret. It uses a WIF access token
+  with the `chromewebstore` scope.
 
 ### Store listings
 

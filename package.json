@@ -12,7 +12,8 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build.ts",
-    "pack": "node scripts/build.ts --pack"
+    "pack": "node scripts/build.ts --pack",
+    "release": "node scripts/release.ts"
   },
   "devDependencies": {
     "@types/chrome": "^0.1.4",
