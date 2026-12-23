@@ -117,18 +117,30 @@ jobs:
         run: |
           item="https://chromewebstore.googleapis.com/v2/publishers/$CWS_PUBLISHER_ID/items/$CWS_ITEM"
           upload="https://chromewebstore.googleapis.com/upload/v2/publishers/$CWS_PUBLISHER_ID/items/$CWS_ITEM:upload"
-          auth="Authorization: Bearer $TOKEN"
-          state=$(curl -fsS -H "$auth" -X POST -T "keyforge-amasser-$VERSION.zip" "$upload" | tee /dev/stderr | jq -r .uploadState)
+          # Store calls print the error of the API, which curl -f would hide.
+          store() {
+            local out code
+            out=$(mktemp)
+            code=$(curl -sS -o "$out" -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$@")
+            cat "$out" >&2
+            echo >&2
+            if [ "$code" -ge 300 ]; then
+              echo "::error::Chrome Web Store HTTP $code: $(jq -r '.error.message // "no message"' "$out")"
+              exit 1
+            fi
+            cat "$out"
+          }
+          state=$(store -X POST -T "keyforge-amasser-$VERSION.zip" "$upload" | jq -r .uploadState)
           for _ in $(seq 30); do
             [ "$state" != IN_PROGRESS ] && break
             sleep 10
-            state=$(curl -fsS -H "$auth" "$item:fetchStatus" | jq -r .lastAsyncUploadState)
+            state=$(store "$item:fetchStatus" | jq -r .lastAsyncUploadState)
           done
           if [ "$state" != SUCCEEDED ]; then
             echo "::error::The Chrome Web Store upload ended as $state"
             exit 1
           fi
-          curl -fsS -H "$auth" -H "Content-Type: application/json" -X POST -d '{}' "$item:publish" | tee /dev/stderr
+          store -H "Content-Type: application/json" -X POST -d '{}' "$item:publish" >/dev/null
 
       # Do not wait for the AMO review: the listing updates when it passes.
       - name: Firefox Add-ons
