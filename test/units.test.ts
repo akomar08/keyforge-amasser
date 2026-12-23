@@ -8,6 +8,9 @@ import { kfcTag } from "../src/sync.ts";
 import { Kfc } from "../src/sites/kfc.ts";
 import { FakeFetch, MemoryKV } from "./fakes.ts";
 import { redact } from "../src/redact.ts";
+import { errorFields, route, siteOf } from "../src/log.ts";
+import { buildReport } from "../src/report.ts";
+import { AuthError, HttpError } from "../src/http.ts";
 
 describe("settings", () => {
   it("fills the gaps with defaults", () => {
@@ -217,5 +220,86 @@ describe("redact", () => {
   it("hides a long token that has slashes in it", () => {
     const token = ["Zx9" + "Qw2Lm", "Pk7" + "RtYv4Nb", "Hj8" + "UcXe3Ws", "Df6Ga1Bn"].join("/");
     expect(redact(`refresh ${token}`)).toBe("refresh [hidden]");
+  });
+});
+
+describe("log", () => {
+  it("makes a route without IDs or a query", () => {
+    expect(
+      route(
+        "https://decksofkeyforge.com/api/decks/42f7a620-5ce3-404e-bb45-41fae9de78a1/import-and-add?x=tok",
+      ),
+    ).toBe("decksofkeyforge.com/api/decks/:id/import-and-add");
+    expect(route("https://decksofkeyforge.com/api/tags/secured/tag/20577112/deck/25870581")).toBe(
+      "decksofkeyforge.com/api/tags/secured/tag/:id/deck/:id",
+    );
+  });
+
+  it("finds the site of a URL", () => {
+    expect(siteOf("https://www.keyforgegame.com/api/users/self/")).toBe("mv");
+    expect(siteOf("https://decks.keyforge.cards/api/amasser/notes")).toBe("kfc");
+    expect(siteOf("https://example.com/")).toBeUndefined();
+  });
+
+  it("classes an error", () => {
+    expect(errorFields(new AuthError(401, "https://thecrucible.online/api/decks", null))).toEqual({
+      kind: "auth",
+      status: 401,
+      route: "thecrucible.online/api/decks",
+    });
+    expect(errorFields(new HttpError(429, "https://decksofkeyforge.com/a", null)).kind).toBe(
+      "rate-limit",
+    );
+    expect(errorFields(new TypeError("Failed to fetch")).kind).toBe("network");
+    expect(errorFields(new Error("x")).kind).toBe("other");
+  });
+});
+
+describe("report", () => {
+  it("sends no account name and only a deck ID in the deck field", () => {
+    const r = buildReport(
+      [
+        {
+          site: "tco",
+          account: "amy",
+          step: "import",
+          kind: "import",
+          deck: "42f7a620-5ce3-404e-bb45-41fae9de78a1",
+        },
+        {
+          site: "dok",
+          account: "bob",
+          kind: "http",
+          status: 500,
+          route: "decksofkeyforge.com/x",
+          deck: "not a deck",
+        },
+        { site: "tco", account: "amy", kind: "auth", status: 401 },
+      ],
+      "2.4.0",
+      "chrome",
+    );
+    expect(r).toEqual({
+      version: "2.4.0",
+      browser: "chrome",
+      errors: [
+        {
+          site: "tco",
+          account: "account 1",
+          step: "import",
+          kind: "import",
+          deck: "42f7a620-5ce3-404e-bb45-41fae9de78a1",
+        },
+        {
+          site: "dok",
+          account: "account 2",
+          kind: "http",
+          status: 500,
+          route: "decksofkeyforge.com/x",
+        },
+        { site: "tco", account: "account 1", kind: "auth", status: 401 },
+      ],
+    });
+    expect(JSON.stringify(r)).not.toMatch(/amy|bob/);
   });
 });

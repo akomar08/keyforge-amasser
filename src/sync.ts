@@ -4,6 +4,7 @@ import { mergeNote, mergeTags } from "./merge.ts";
 import { sources } from "./settings.ts";
 import { type Dok } from "./sites/dok.ts";
 import { type Kfc } from "./sites/kfc.ts";
+import { errorFields, type LogFields } from "./log.ts";
 import { type Mv, mvPageSize, type Transfer } from "./sites/mv.ts";
 import { type Tco, tcoTokenAge } from "./sites/tco.ts";
 import { legacy, type Store } from "./store.ts";
@@ -63,7 +64,9 @@ export interface Deps {
   mvToken: () => Promise<string | null>;
   now: () => number;
   sleep: (ms: number, signal: AbortSignal) => Promise<void>;
-  log: (msg: string) => void;
+  log: (text: string, fields?: LogFields) => void;
+  /** Report sends the errors of a sync, if the person turned on error reports. */
+  report: (errors: LogFields[]) => Promise<void>;
   /** Notify tells the Amasser page about a new status. */
   notify: (s: Status) => void;
 }
@@ -131,7 +134,11 @@ export class Engine {
   private queued: SyncReason | null = null;
   /** The account of the queued sync, or "" for all of them. */
   private queuedOnly = "";
-  private errors: string[] = [];
+  private errors: (LogFields & { text: string })[] = [];
+  /** The start time of the running sync, which tags its log lines. */
+  private run = 0;
+  /** The decks that the running sync added, by site. */
+  private added: Partial<Record<Site, number>> = {};
 
   private readonly d: Deps;
   private readonly p: Pace;
@@ -186,6 +193,25 @@ export class Engine {
     return this.running ?? Promise.resolve();
   }
 
+  /** CurrentRun returns the start time of the running sync, or 0. */
+  currentRun(): number {
+    return this.running === null ? 0 : this.run;
+  }
+
+  /** Say logs one line of the running sync. */
+  private say(text: string, fields: LogFields = {}): void {
+    this.d.log(text, { ...fields, run: this.run });
+  }
+
+  /** Fail keeps an error of the running sync for the log and the status. */
+  private fail(text: string, fields: LogFields = {}): void {
+    this.errors.push({ ...fields, run: this.run, text });
+  }
+
+  private count(site: Site, n: number): void {
+    this.added[site] = (this.added[site] ?? 0) + n;
+  }
+
   cancel(): void {
     this.queued = null;
     this.queuedOnly = "";
@@ -210,9 +236,11 @@ export class Engine {
   }
 
   private async sync(signal: AbortSignal, reason: SyncReason, only: string): Promise<void> {
-    const { store, now, log } = this.d;
+    const { store, now } = this.d;
     this.errors = [];
-    log(`sync start: ${reason}${only === "" ? "" : ` (${only})`}`);
+    this.added = {};
+    this.run = now();
+    this.say(`sync start: ${reason}${only === "" ? "" : ` (${only})`}`, { step: "start" });
     this.d.notify(
       await store.setStatus({
         state: "running",
@@ -251,14 +279,30 @@ export class Engine {
     } catch (e) {
       // A cancel is the person's own choice, so it is not an error in the log.
       if (!signal.aborted) {
-        this.errors.push(message(e));
+        this.fail(message(e), errorFields(e));
       }
     } finally {
       await store.addLog(now(), this.errors);
-      const error = [...(signal.aborted ? ["Cancelled"] : []), ...this.errors.map(redact)].join(
-        "; ",
-      );
-      log(`sync end${error === "" ? "" : `: ${error}`}`);
+      if (this.errors.length > 0 && (await store.settings()).reports) {
+        await this.d.report(this.errors).catch(() => {});
+      }
+      const error = [
+        ...(signal.aborted ? ["Cancelled"] : []),
+        ...this.errors.map((e) => redact(e.text)),
+      ].join("; ");
+      const added = Object.entries(this.added)
+        .filter(([, n]) => n > 0)
+        .map(([site, n]) => `${siteNames[site as Site]} +${n}`);
+      const summary = [
+        `in ${Math.round((now() - this.run) / 1000)} s`,
+        ...(added.length === 0 ? [] : [`added ${added.join(", ")}`]),
+        ...(this.errors.length === 0 ? [] : [`${this.errors.length} errors`]),
+        ...(signal.aborted ? ["cancelled"] : []),
+      ].join("; ");
+      this.say(`sync end ${summary}`, {
+        step: "end",
+        level: this.errors.length > 0 ? "error" : signal.aborted ? "warn" : "info",
+      });
       await this.progress("");
       this.d.notify(await store.setStatus({ state: "idle", finished: now(), error, account: "" }));
     }
@@ -293,7 +337,8 @@ export class Engine {
       return;
     }
     this.d.notify(await this.d.store.setStatus({ account: accountKey(a) }));
-    this.d.log(`${siteNames[a.site]} ${a.username}: start`);
+    const who = { site: a.site, account: a.username };
+    this.say(`${siteNames[a.site]} ${a.username}: start`, { ...who, step: "start" });
     try {
       await f();
     } catch (e) {
@@ -302,10 +347,16 @@ export class Engine {
       }
       if (e instanceof AuthError) {
         await this.d.store.signOut(a.site, a.id, a.token);
-        this.errors.push(`${siteNames[a.site]} ${a.username}: sign in again`);
+        this.fail(`${siteNames[a.site]} ${a.username}: sign in again`, {
+          ...who,
+          ...errorFields(e),
+        });
         return;
       }
-      this.errors.push(`${siteNames[a.site]} ${a.username}: ${message(e)}`);
+      this.fail(`${siteNames[a.site]} ${a.username}: ${message(e)}`, {
+        ...who,
+        ...errorFields(e),
+      });
     }
   }
 
@@ -363,7 +414,11 @@ export class Engine {
         known.add(id);
       }
       await this.progress(`${siteNames.mv} ${a.username}: page ${page}`);
-      this.d.log(`${siteNames.mv} ${a.username}: page ${page}, ${fresh.length} new decks`);
+      this.say(`${siteNames.mv} ${a.username}: page ${page}, ${fresh.length} new decks`, {
+        site: "mv",
+        account: a.username,
+        step: "decks",
+      });
       if (ids.length < mvPageSize || (!first && fresh.length === 0)) {
         break;
       }
@@ -449,7 +504,11 @@ export class Engine {
     const { store, dok } = this.d;
     await this.progress(`${siteNames.dok} ${a.username}: reading the library`);
     const lib = await dok.library(a.token, a.username, signal);
-    this.d.log(`${siteNames.dok} ${a.username}: the library has ${lib.length} decks`);
+    this.say(`${siteNames.dok} ${a.username}: the library has ${lib.length} decks`, {
+      site: "dok",
+      account: a.username,
+      step: "library",
+    });
     await store.markDone("dok", a.id, Object.fromEntries(lib.map((d) => [d.keyforgeId, "ok"])));
     await store.addSiteIds("dok", a.id, Object.fromEntries(lib.map((d) => [d.keyforgeId, d.id])));
     await store.setMeta(libraryKey("dok", a), this.d.now());
@@ -469,8 +528,10 @@ export class Engine {
     }
     const done = await store.done("dok", a.id);
     const todo = want.filter((id) => done[id] === undefined);
-    this.d.log(
+    const dokWho = { site: "dok" as const, account: a.username, step: "import" };
+    this.say(
       `${siteNames.dok} ${a.username}: ${want.length} decks wanted, ${todo.length} to import`,
+      dokWho,
     );
     for (const [i, id] of todo.entries()) {
       let r = await dok.import(a.token, id, signal);
@@ -479,13 +540,22 @@ export class Engine {
         r = await dok.import(a.token, id, signal);
       }
       if (r === "retry") {
-        this.errors.push(
-          `${siteNames.dok} ${a.username}: rate limit, ${todo.length - i} decks left`,
-        );
+        this.fail(`${siteNames.dok} ${a.username}: rate limit, ${todo.length - i} decks left`, {
+          ...dokWho,
+          deck: id,
+          kind: "rate-limit",
+        });
         break;
       }
-      if (r !== "ok") {
-        this.d.log(`${siteNames.dok} ${a.username}: ${id}: ${r}`);
+      if (r === "ok") {
+        this.count("dok", 1);
+      } else {
+        this.say(`${siteNames.dok} ${a.username}: ${id}: ${r}`, {
+          ...dokWho,
+          deck: id,
+          level: "warn",
+          kind: "import",
+        });
       }
       await store.markDone("dok", a.id, { [id]: r });
       await this.progress(`${siteNames.dok} ${a.username}: ${i + 1}/${todo.length}`);
@@ -542,9 +612,10 @@ export class Engine {
     if (await this.libraryDue("tco", a)) {
       await this.progress(`${siteNames.tco} ${a.username}: reading the library`);
       const { decks: lib, total } = await retry((t) => tco.library(t, signal));
-      this.d.log(
+      this.say(
         `${siteNames.tco} ${a.username}: the library has ${Object.keys(lib).length} decks` +
           ` (TCO counts ${total})`,
+        { site: "tco", account: a.username, step: "library" },
       );
       await store.markDone(
         "tco",
@@ -556,15 +627,28 @@ export class Engine {
     }
     const done = await store.done("tco", a.id);
     const todo = want.filter((id) => done[id] === undefined);
-    this.d.log(
+    const tcoWho = { site: "tco" as const, account: a.username, step: "import" };
+    this.say(
       `${siteNames.tco} ${a.username}: ${want.length} decks wanted, ${todo.length} to import`,
+      tcoWho,
     );
     const backoffKey = `tco.backoff.${a.id}`;
     for (const [i, id] of todo.entries()) {
       const r = await retry((t) => tco.import(t, id, signal));
-      this.d.log(
+      const fine = r.result === "ok" || r.result === "exists";
+      if (r.result === "ok") {
+        this.count("tco", 1);
+      }
+      this.say(
         `${siteNames.tco} ${a.username}: ${i + 1}/${todo.length} ${id}: ${r.result}` +
           (r.message === "" ? "" : ` (${r.message})`),
+        {
+          ...tcoWho,
+          deck: id,
+          ...(fine
+            ? {}
+            : { level: "warn", kind: r.result === "rate limit" ? "rate-limit" : "import" }),
+        },
       );
       let backoff = (await store.meta<number>(backoffKey)) ?? 1;
       if (r.result === "rate limit") {
@@ -604,12 +688,15 @@ export class Engine {
     const { store, kfc } = this.d;
     const done = await store.done("kfc", a.id);
     const todo = want.filter((id) => done[id] === undefined);
-    this.d.log(
-      `${siteNames.kfc} ${a.username}: ${want.length} decks wanted, ${todo.length} to add`,
-    );
+    this.say(`${siteNames.kfc} ${a.username}: ${want.length} decks wanted, ${todo.length} to add`, {
+      site: "kfc",
+      account: a.username,
+      step: "mine",
+    });
     for (let i = 0; i < todo.length; i += 500) {
       const batch = todo.slice(i, i + 500);
       await kfc.mine(a.token, batch, signal);
+      this.count("kfc", batch.length);
       await store.markDone("kfc", a.id, Object.fromEntries(batch.map((id) => [id, "ok"])));
       await this.progress(
         `${siteNames.kfc} ${a.username}: ${Math.min(i + 500, todo.length)}/${todo.length}`,
@@ -644,7 +731,12 @@ export class Engine {
     } catch (e) {
       if (e instanceof AuthError) {
         await store.signOut("kfc", a.id, a.token);
-        this.errors.push(`${siteNames.kfc} ${a.username}: sign in again`);
+        this.fail(`${siteNames.kfc} ${a.username}: sign in again`, {
+          site: "kfc",
+          account: a.username,
+          step: "settings",
+          ...errorFields(e),
+        });
         return;
       }
       throw e;
@@ -757,9 +849,10 @@ export class Engine {
       };
     }
     if (conflicts > 0) {
-      this.d.log(
+      this.say(
         `Notes: ${conflicts} decks have a changed note on both ${siteNames.dok} and ` +
           `${siteNames.kfc}. Each keeps its own note until one side changes or a winner is set.`,
+        { step: "notes", level: "warn" },
       );
     }
     for (let i = 0; i < push.length; i += 200) {

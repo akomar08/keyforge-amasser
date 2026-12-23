@@ -1,3 +1,4 @@
+import type { LogFields } from "../src/log.ts";
 import type { Fetch } from "../src/http.ts";
 import { Dok } from "../src/sites/dok.ts";
 import { Kfc } from "../src/sites/kfc.ts";
@@ -113,6 +114,7 @@ export interface Rig {
   net: FakeFetch;
   engine: Engine;
   statuses: Status[];
+  reports: LogFields[][];
   mvToken: { value: string | null };
 }
 
@@ -121,6 +123,7 @@ export const rig = (): Rig => {
   const store = new Store(kv);
   const net = new FakeFetch();
   const statuses: Status[] = [];
+  const reports: LogFields[][] = [];
   const mvToken = { value: null as string | null };
   let clock = 1_000;
   const engine = new Engine(
@@ -133,12 +136,16 @@ export const rig = (): Rig => {
       mvToken: () => Promise.resolve(mvToken.value),
       now: () => (clock += 1),
       sleep: (_ms, signal) => (signal.aborted ? Promise.reject(signal.reason) : Promise.resolve()),
-      log: (text) => void store.note(clock, text),
+      log: (text, fields) => void store.note(clock, text, fields),
+      report: (errors) => {
+        reports.push(errors);
+        return Promise.resolve();
+      },
       notify: (s) => statuses.push(s),
     },
     fastPace,
   );
-  return { kv, store, net, engine, statuses, mvToken };
+  return { kv, store, net, engine, statuses, reports, mvToken };
 };
 
 /** MvDecks answers the Master Vault deck pages from a newest-first list of deck IDs. */

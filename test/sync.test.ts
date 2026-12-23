@@ -547,6 +547,18 @@ describe("targets", () => {
     expect(log).toHaveLength(1);
     expect(log[0]?.text).toContain("HTTP 500");
     expect(log[0]?.text).not.toMatch(/page=|tok-u1/);
+    expect(log[0]).toMatchObject({
+      level: "error",
+      site: "mv",
+      kind: "http",
+      status: 500,
+      route: "www.keyforgegame.com/api/users/v2/u1/decks/",
+    });
+    expect(log[0]?.run).toBeGreaterThan(0);
+    const end = (await r.store.log()).find((e) => e.step === "end");
+    expect(end?.text).toMatch(/^sync end in \d+ s; 1 errors$/);
+    expect(end?.level).toBe("error");
+    expect(r.reports).toEqual([]);
     await r.store.clearLog();
     expect(await r.store.log()).toEqual([]);
   });
@@ -569,6 +581,8 @@ describe("targets", () => {
     expect(text).toContain("The Crucible Online t1: the library has 0 decks");
     expect(text).toContain("The Crucible Online t1: 1 decks wanted, 1 to import");
     expect(text).toContain("The Crucible Online t1: 1/1 a: unknown (Something new)");
+    const line = (await r.store.log()).find((e) => e.deck === "a");
+    expect(line).toMatchObject({ site: "tco", step: "import", level: "warn", kind: "import" });
     expect(text).not.toContain("acc");
   });
 
@@ -643,6 +657,18 @@ describe("settings on keyforge.cards", () => {
     await kfc(r, remote);
     await r.engine.settingsSync();
     expect(r.net.count("PUT", /settings/)).toBe(1);
+  });
+});
+
+describe("reports", () => {
+  it("reports the errors of a sync when the person turned reports on", async () => {
+    const r = rig();
+    await withSettings(r, (s) => (s.reports = true));
+    await r.store.putAccount(account({ site: "mv", id: "u1" }));
+    r.net.on("GET", /\/api\/users\/v2\/u1\/decks\//, () => ({ status: 500, json: {} }));
+    await run(r);
+    expect(r.reports).toHaveLength(1);
+    expect(r.reports[0]?.[0]).toMatchObject({ site: "mv", kind: "http", status: 500 });
   });
 });
 

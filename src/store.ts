@@ -1,3 +1,4 @@
+import type { LogFields } from "./log.ts";
 import { redact } from "./redact.ts";
 import { defaults, fromV1, normalize } from "./settings.ts";
 import type { Account, LogEntry, Settings, Site, Status, Target } from "./types.ts";
@@ -200,13 +201,13 @@ export class Store {
   }
 
   /** AddLog keeps the errors of a sync, with their credentials taken out. */
-  addLog(at: number, texts: string[]): Promise<void> {
-    return this.append(texts.map((t) => ({ at, text: t, error: true })));
+  addLog(at: number, errors: (LogFields & { text: string })[]): Promise<void> {
+    return this.append(errors.map((e) => ({ ...e, at, level: "error", error: true })));
   }
 
   /** Note keeps one line of what a sync does, with its credentials taken out. */
-  note(at: number, text: string): Promise<void> {
-    return this.append([{ at, text }]);
+  note(at: number, text: string, fields: LogFields = {}): Promise<void> {
+    return this.append([{ level: "info", ...fields, at, text }]);
   }
 
   /** Append keeps the newest 500 lines of the log. */
@@ -214,7 +215,13 @@ export class Store {
     if (entries.length === 0) {
       return Promise.resolve();
     }
-    const fresh = entries.map((e) => ({ ...e, text: redact(e.text) })).reverse();
+    const fresh = entries
+      .map((e) => ({
+        ...e,
+        text: redact(e.text),
+        ...(e.route === undefined ? {} : { route: redact(e.route) }),
+      }))
+      .reverse();
     const write = this.logWrite.then(async () => {
       await this.kv.set({ log: [...fresh, ...(await this.log())].slice(0, 500) });
     });

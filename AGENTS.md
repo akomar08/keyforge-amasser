@@ -13,6 +13,11 @@ and keyforge.cards (kf.c).
 - Send kf.c only the data that it needs to sync: the account names on each
   site, the mapping between the accounts, and the deck IDs.
 - Do not write personal data to logs, error reports or analytics.
+- Send an error report only if the person turned on error reports. A report
+  holds only the fields of `src/report.ts`: the site, the account as
+  "account 1", the step, the error kind, the HTTP status, the route without
+  IDs, and the deck ID. Never send the text of an error: a site message can
+  hold personal data.
 - If a new feature needs personal data on the server, stop and ask the user.
 
 ## Sync behavior

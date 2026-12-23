@@ -1,3 +1,5 @@
+import type { LogFields } from "./log.ts";
+import type { ErrorReport } from "./report.ts";
 /** A site that Amasser signs in to. */
 export type Site = "mv" | "dok" | "tco" | "kfc";
 
@@ -49,6 +51,8 @@ export interface Settings {
   targets: Record<Target, boolean>;
   /** Sync on a deck scan, each day, and on a Master Vault page load. */
   auto: boolean;
+  /** Send anonymous error reports to keyforge.cards (src/report.ts). Off by default. */
+  reports: boolean;
   /**
    * Add links to the other sites: dok and kfc on the Master Vault deck
    * pages, and dokKfc (a keyforge.cards link) on the DoK deck pages.
@@ -105,11 +109,15 @@ export type Request =
 
 export type SyncReason = "button" | "alarm" | "scan" | "mv-page" | "settings" | "signin";
 
-/** LogEntry is one line of the sync log, with the credentials taken out. */
-export interface LogEntry {
+/**
+ * LogEntry is one line of the sync log, with the credentials taken out. The
+ * fields let the page filter the log and let a report send the error
+ * without its text.
+ */
+export interface LogEntry extends LogFields {
   at: number;
   text: string;
-  /** Whether the line is an error of the sync. */
+  /** Whether the line is an error of the sync. Lines before the levels have only this. */
   error?: boolean;
 }
 
@@ -123,6 +131,10 @@ export interface State {
   status: Status;
   /** The sync log, the newest line first. */
   log: LogEntry[];
+  /** Whether the browser lets Amasser send error reports: Firefox asks for it. */
+  reportsAllowed: boolean;
+  /** The last error report that Amasser sent, or null. */
+  lastReport: ErrorReport | null;
 }
 
 export const accountKey = (a: { site: Site; id: string }): string => `${a.site}:${a.id}`;

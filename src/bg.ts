@@ -1,5 +1,7 @@
 import { build } from "./build.ts";
 import { type Fetch, sleep } from "./http.ts";
+import { type LogFields, route, siteOf } from "./log.ts";
+import { buildReport, type ErrorReport } from "./report.ts";
 import { dokBase } from "./sites/dok.ts";
 import { normalize } from "./settings.ts";
 import { Dok } from "./sites/dok.ts";
@@ -44,10 +46,13 @@ const spinIcon = (on: boolean): void => {
 };
 
 const store = new Store(chrome.storage.local as unknown as KV);
-const note = (text: string): void => {
+const note = (text: string, fields: LogFields = {}): void => {
   console.debug(`KFA: ${text}`);
-  void store.note(Date.now(), text).catch(() => {});
+  void store.note(Date.now(), text, fields).catch(() => {});
 };
+
+/** RunOf returns the start time of the running sync, which tags a request line. */
+let runOf = (): number => 0;
 
 // path is the host and path of a URL, for the log: the query can hold a token.
 const path = (url: string): string => {
@@ -63,16 +68,35 @@ const path = (url: string): string => {
 const f: Fetch = async (url, init) => {
   const method = init?.method ?? "GET";
   const t = Date.now();
+  const site = siteOf(url);
+  const fields: LogFields = {
+    step: "http",
+    method,
+    route: route(url),
+    run: runOf(),
+    ...(site === undefined ? {} : { site }),
+  };
   try {
     const r = await fetch(url, init);
-    note(`${method} ${path(url)} status ${r.status} in ${Date.now() - t} ms`);
+    const ms = Date.now() - t;
+    note(`${method} ${path(url)} status ${r.status} in ${ms} ms`, {
+      ...fields,
+      status: r.status,
+      ms,
+      level: r.ok ? "info" : "warn",
+    });
     return r;
   } catch (e) {
     if (init?.signal?.aborted === true) {
-      note(`${method} ${path(url)} cancelled`);
+      note(`${method} ${path(url)} cancelled`, { ...fields, status: 0 });
       throw e;
     }
-    note(`${method} ${path(url)} failed: ${e instanceof Error ? e.message : String(e)}`);
+    note(`${method} ${path(url)} failed: ${e instanceof Error ? e.message : String(e)}`, {
+      ...fields,
+      status: 0,
+      level: "warn",
+      kind: "network",
+    });
     throw e;
   }
 };
@@ -96,11 +120,44 @@ const engine = new Engine({
   now: Date.now,
   sleep,
   log: note,
+  report: (errors) => sendReport(errors),
   notify: (status) => {
     chrome.runtime.sendMessage({ type: "STATUS", status }).catch(() => {});
     spinIcon(status.state === "running");
   },
 });
+runOf = () => engine.currentRun();
+
+const firefox = chrome.runtime.getURL("").startsWith("moz-extension:");
+
+// Firefox asks the person for technical data before an add-on sends it.
+const reportData = {
+  data_collection: ["technicalAndInteraction"],
+} as chrome.permissions.Permissions;
+
+const reportsAllowed = async (): Promise<boolean> =>
+  !firefox || (await chrome.permissions.contains(reportData).catch(() => false));
+
+/** SendReport sends the errors of a sync to keyforge.cards, without their text. */
+async function sendReport(errors: LogFields[]): Promise<void> {
+  if (!(await reportsAllowed())) {
+    return;
+  }
+  const r = buildReport(
+    errors,
+    chrome.runtime.getManifest().version,
+    firefox ? "firefox" : "chrome",
+  );
+  const res = await f(`${amasserBase}/api/report`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(r),
+    credentials: "omit",
+  });
+  if (res.ok) {
+    await store.setMeta("lastReport", r);
+  }
+}
 
 /** The Master Vault page load starts at most one sync in this time. */
 const autoEveryMs = 30 * 60_000;
@@ -255,6 +312,8 @@ const state = async (): Promise<State> => {
     ),
     status: await store.status(),
     log: await store.log(),
+    reportsAllowed: await reportsAllowed(),
+    lastReport: (await store.meta<ErrorReport>("lastReport")) ?? null,
   };
 };
 

@@ -4,6 +4,7 @@ import { targets } from "./types.ts";
 export const defaults = (): Settings => ({
   targets: { dok: false, tco: false, kfc: false },
   auto: false,
+  reports: false,
   links: { dok: false, kfc: false, dokKfc: false },
   remove: { dok: false, tco: false, kfc: false },
   notes: { sync: false, tags: false, winner: "none" },
@@ -37,6 +38,7 @@ export const normalize = (v: unknown): Settings => {
   return {
     targets: pick(t, d.targets),
     auto: bool(s["auto"], d.auto),
+    reports: bool(s["reports"], d.reports),
     links: {
       dok: bool(l["dok"], d.links.dok),
       kfc: bool(l["kfc"], d.links.kfc),
