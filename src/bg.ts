@@ -68,6 +68,10 @@ const f: Fetch = async (url, init) => {
     note(`${method} ${path(url)} status ${r.status} in ${Date.now() - t} ms`);
     return r;
   } catch (e) {
+    if (init?.signal?.aborted === true) {
+      note(`${method} ${path(url)} cancelled`);
+      throw e;
+    }
     note(`${method} ${path(url)} failed: ${e instanceof Error ? e.message : String(e)}`);
     throw e;
   }

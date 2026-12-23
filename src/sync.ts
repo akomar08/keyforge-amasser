@@ -249,10 +249,15 @@ export class Engine {
         await this.notesSync(settings, signal);
       }
     } catch (e) {
-      this.errors.push(signal.aborted ? "Cancelled" : message(e));
+      // A cancel is the person's own choice, so it is not an error in the log.
+      if (!signal.aborted) {
+        this.errors.push(message(e));
+      }
     } finally {
       await store.addLog(now(), this.errors);
-      const error = this.errors.map(redact).join("; ");
+      const error = [...(signal.aborted ? ["Cancelled"] : []), ...this.errors.map(redact)].join(
+        "; ",
+      );
       log(`sync end${error === "" ? "" : `: ${error}`}`);
       await this.progress("");
       this.d.notify(await store.setStatus({ state: "idle", finished: now(), error, account: "" }));

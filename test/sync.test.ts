@@ -206,6 +206,8 @@ describe("the sync", () => {
     await r.engine.wait();
     expect((await r.store.status()).error).toBe("Cancelled");
     expect((await r.store.status()).state).toBe("idle");
+    const errors = (await r.store.log()).filter((l) => l.error === true);
+    expect(errors).toEqual([]);
   });
 
   it("signs out an account that answers 401 and goes on with the others", async () => {
