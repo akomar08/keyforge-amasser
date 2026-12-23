@@ -150,12 +150,14 @@ jobs:
         if: ${{ !cancelled() && steps.version.outputs.publish == 'true' && steps.secrets.outcome == 'success' }}
         env:
           VERSION: ${{ steps.version.outputs.version }}
+        # npx refuses to run in a pnpm project, so run it outside the checkout.
         run: |
+          cd "$RUNNER_TEMP"
           npx --yes web-ext@8 sign \
-            --source-dir firefox \
-            --artifacts-dir web-ext-artifacts \
+            --source-dir "$GITHUB_WORKSPACE/firefox" \
+            --artifacts-dir "$RUNNER_TEMP/web-ext-artifacts" \
             --channel listed \
-            --upload-source-code "keyforge-amasser-$VERSION-source.zip" \
+            --upload-source-code "$GITHUB_WORKSPACE/keyforge-amasser-$VERSION-source.zip" \
             --approval-timeout 0 \
             --api-key "$AMO_JWT_ISSUER" \
             --api-secret "$AMO_JWT_SECRET"
