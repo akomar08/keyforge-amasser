@@ -302,7 +302,15 @@ export class Store {
       tokens.tco = all["authTco"];
     }
     await this.kv.set({
-      settings: Object.keys(syncArea).length > 0 ? fromV1(syncArea) : defaults(),
+      // A person who used Amasser 1 keeps how it worked, even with no setting
+      // changed. Only a new install gets the defaults of Amasser 2.
+      settings:
+        Object.keys(syncArea).length > 0 ||
+        old.length > 0 ||
+        tokens.dok !== undefined ||
+        tokens.tco !== undefined
+          ? fromV1(syncArea)
+          : defaults(),
       [`decks.mv.${legacy}`]: mv,
       [`done.dok.${legacy}`]: dok,
       [`done.tco.${legacy}`]: tco,

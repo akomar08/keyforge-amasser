@@ -709,4 +709,35 @@ describe("notes", () => {
     ]);
     expect(r.net.count("POST", "https://decksofkeyforge.com/api/tags/secured")).toBe(1);
   });
+
+  it("keeps both notes when both sites changed one and there is no winner", async () => {
+    const r = rig();
+    await withSettings(r, (s) => {
+      s.notes.sync = true;
+      s.notes.winner = "none";
+    });
+    await r.store.putAccount(account({ site: "dok", id: "amy" }));
+    await r.store.putAccount(account({ site: "kfc", id: "k1" }));
+    await r.store.addSiteIds("dok", "amy", { a: "1" });
+    await r.store.setMeta("notes.amy.k1", { a: { note: "old", tags: [] } });
+    r.net.on("POST", "https://login.keyforge.cards/api/extension/access", () => ({
+      json: { token: "acc", user: { id: "k1" } },
+    }));
+    r.net.on("GET", "https://decks.keyforge.cards/api/amasser/settings", () => ({
+      json: { settings: null },
+    }));
+    r.net.on("PUT", "https://decks.keyforge.cards/api/amasser/settings", () => ({ json: {} }));
+    r.net.on("GET", "https://decksofkeyforge.com/api/userdeck/secured/notes", () => ({
+      json: [{ deckId: 1, notes: "dok edit" }],
+    }));
+    r.net.on("GET", "https://decks.keyforge.cards/api/amasser/notes", () => ({
+      json: { decks: [{ id: "a", note: "kfc edit", tags: [] }] },
+    }));
+    await run(r);
+    expect(r.net.count("POST", /userdeck\/secured\/\d+\/notes/)).toBe(0);
+    expect(r.net.count("POST", "https://decks.keyforge.cards/api/amasser/notes")).toBe(0);
+    expect(
+      (await r.store.meta<Record<string, { note: string }>>("notes.amy.k1"))?.["a"]?.note,
+    ).toBe("old");
+  });
 });

@@ -42,7 +42,7 @@ export interface AccountView {
 }
 
 /** The note precedence when a site keeps no edit time. */
-export type NotesWinner = "dok" | "kfc";
+export type NotesWinner = "dok" | "kfc" | "none";
 
 export interface Settings {
   /** Sync to each target. */
@@ -58,7 +58,7 @@ export interface Settings {
   remove: Record<Target, boolean>;
   /**
    * Copy the notes (sync) and the tags (tags) between Decks of KeyForge and
-   * keyforge.cards. winner picks the note when both changed.
+   * keyforge.cards. winner picks the note when both changed; "none" keeps both.
    */
   notes: { sync: boolean; tags: boolean; winner: NotesWinner };
   /**

@@ -16,8 +16,9 @@ describe("settings", () => {
       notes: { winner: "dok" },
       mapping: { "kfc:1": ["u1", 5] },
     });
-    expect(s.targets).toEqual({ dok: true, tco: true, kfc: false });
+    expect(s.targets).toEqual({ dok: false, tco: true, kfc: false });
     expect(s.notes).toEqual({ sync: false, tags: false, winner: "dok" });
+    expect(normalize({}).notes.winner).toBe("none");
     expect(s.mapping).toEqual({ "kfc:1": ["u1"] });
     expect(s.remove).toEqual({ dok: false, tco: false, kfc: false });
   });
@@ -30,6 +31,18 @@ describe("settings", () => {
   it("reads the settings of Amasser 1", () => {
     const s = fromV1({ linkDok: true, syncAuto: true, syncDok: false, syncTco: true });
     expect([s.links.dok, s.auto, s.targets.dok, s.targets.tco]).toEqual([true, true, false, true]);
+  });
+
+  it("gives an unchanged Amasser 1 setting the default of Amasser 1", () => {
+    const s = fromV1({});
+    expect([s.links.dok, s.auto, s.targets.dok, s.targets.tco]).toEqual([
+      false,
+      false,
+      true,
+      false,
+    ]);
+    expect(s.targets.kfc).toBe(false);
+    expect(s.notes.winner).toBe("none");
   });
 
   it("keeps the later change", () => {
@@ -54,6 +67,11 @@ describe("merge", () => {
     expect(mergeNote("a", "c", "b", "kfc")).toBe("b");
     expect(mergeNote("a", "c", "b", "dok")).toBe("c");
     expect(mergeNote("", "x", "x", "dok")).toBe("x");
+  });
+
+  it("keeps both notes when both changed and there is no winner", () => {
+    expect(mergeNote("a", "c", "b", "none")).toBeNull();
+    expect(mergeNote("a", "a", "b", "none")).toBe("b");
   });
 
   it("merges tags as a union with removals", () => {
@@ -85,6 +103,22 @@ describe("store", () => {
     expect(kv.data["zmv.a"]).toBeUndefined();
     expect(kv.data["syncingMv"]).toBeUndefined();
     expect(await s.migrate({})).toEqual({});
+  });
+
+  it("keeps the Amasser 1 defaults for a user who changed no setting", async () => {
+    const kv = new MemoryKV();
+    await kv.set({ "zmv.a": true, "zdok.a": true });
+    const s = new Store(kv);
+    await s.migrate({});
+    expect((await s.settings()).targets).toEqual({ dok: true, tco: false, kfc: false });
+  });
+
+  it("gives a new install the defaults", async () => {
+    const s = new Store(new MemoryKV());
+    await s.migrate({});
+    const got = await s.settings();
+    expect(got.targets).toEqual({ dok: false, tco: false, kfc: false });
+    expect(got.notes.winner).toBe("none");
   });
 
   it("records gone decks", async () => {

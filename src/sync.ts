@@ -710,6 +710,7 @@ export class Engine {
       ...Object.keys(base),
     ]);
     const push: { id: string; note: string; tags: string[] }[] = [];
+    let conflicts = 0;
     const tagIdByName = new Map(Object.entries(tagNames ?? {}).map(([id, n]) => [kfcTag(n), id]));
     for (const id of ids) {
       const dokId = dokIds[id];
@@ -719,10 +720,16 @@ export class Engine {
       const b = base[id] ?? { note: "", tags: [] };
       const dn = dokNotes.get(id) ?? "";
       const kd = kfcDecks.get(id) ?? { id, note: "", tags: [] };
-      const note = copyNotes ? mergeNote(b.note, dn, kd.note, settings.notes.winner) : kd.note;
+      const merged = copyNotes ? mergeNote(b.note, dn, kd.note, settings.notes.winner) : kd.note;
+      // A conflict with no winner leaves both notes and the base as they are.
+      const settled = merged !== null;
+      if (!settled) {
+        conflicts++;
+      }
+      const note = merged ?? kd.note;
       const dt = (dokTags.get(id) ?? []).sort();
       const tags = tagNames === null ? kd.tags : mergeTags(b.tags, dt, kd.tags);
-      if (copyNotes && note !== dn) {
+      if (copyNotes && settled && note !== dn) {
         await dok.setNotes(da.token, dokId, note, signal);
       }
       if (tagNames !== null) {
@@ -744,7 +751,16 @@ export class Engine {
       if (note !== kd.note || tags.join(" ") !== [...kd.tags].sort().join(" ")) {
         push.push({ id, note, tags });
       }
-      base[id] = { note: copyNotes ? note : b.note, tags: tagNames === null ? b.tags : tags };
+      base[id] = {
+        note: copyNotes && settled ? note : b.note,
+        tags: tagNames === null ? b.tags : tags,
+      };
+    }
+    if (conflicts > 0) {
+      this.d.log(
+        `Notes: ${conflicts} decks have a changed note on both ${siteNames.dok} and ` +
+          `${siteNames.kfc}. Each keeps its own note until one side changes or a winner is set.`,
+      );
     }
     for (let i = 0; i < push.length; i += 200) {
       await kfc.setNotes(ka.token, push.slice(i, i + 200), signal);

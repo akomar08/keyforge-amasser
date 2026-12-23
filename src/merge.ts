@@ -4,9 +4,15 @@ import type { NotesWinner } from "./types.ts";
  * MergeNote merges the note of one deck on DoK and on keyforge.cards. base
  * is the note of the last sync. DoK keeps no edit time, so a change is a
  * difference from base: if one side changed, its note wins. If both changed,
- * the winner setting picks the note.
+ * the winner setting picks the note. With no winner it returns null, and
+ * each side keeps its own note.
  */
-export const mergeNote = (base: string, dok: string, kfc: string, winner: NotesWinner): string => {
+export const mergeNote = (
+  base: string,
+  dok: string,
+  kfc: string,
+  winner: NotesWinner,
+): string | null => {
   if (dok === kfc) {
     return dok;
   }
@@ -17,6 +23,9 @@ export const mergeNote = (base: string, dok: string, kfc: string, winner: NotesW
   }
   if (kfcChanged && !dokChanged) {
     return kfc;
+  }
+  if (winner === "none") {
+    return null;
   }
   return winner === "dok" ? dok : kfc;
 };

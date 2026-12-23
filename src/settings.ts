@@ -2,11 +2,11 @@ import type { NotesWinner, Settings, Target } from "./types.ts";
 import { targets } from "./types.ts";
 
 export const defaults = (): Settings => ({
-  targets: { dok: true, tco: false, kfc: false },
+  targets: { dok: false, tco: false, kfc: false },
   auto: false,
   links: { dok: false, kfc: false, dokKfc: false },
   remove: { dok: false, tco: false, kfc: false },
-  notes: { sync: false, tags: false, winner: "kfc" },
+  notes: { sync: false, tags: false, winner: "none" },
   mapping: {},
   off: [],
   updatedAt: 0,
@@ -33,7 +33,7 @@ export const normalize = (v: unknown): Settings => {
       mapping[k] = ids.filter((x): x is string => typeof x === "string");
     }
   }
-  const winner: NotesWinner = n["winner"] === "dok" ? "dok" : "kfc";
+  const winner: NotesWinner = n["winner"] === "dok" || n["winner"] === "kfc" ? n["winner"] : "none";
   return {
     targets: pick(t, d.targets),
     auto: bool(s["auto"], d.auto),
@@ -61,10 +61,12 @@ export const normalize = (v: unknown): Settings => {
  */
 export const fromV1 = (v: Record<string, unknown>): Settings => {
   const s = defaults();
-  s.links.dok = bool(v["linkDok"], s.links.dok);
-  s.auto = bool(v["syncAuto"], s.auto);
-  s.targets.dok = bool(v["syncDok"], s.targets.dok);
-  s.targets.tco = bool(v["syncTco"], s.targets.tco);
+  // Amasser 1 stored a setting only after a change, so a gap takes its own
+  // default: it copied to DoK unless the person turned that off.
+  s.links.dok = bool(v["linkDok"], false);
+  s.auto = bool(v["syncAuto"], false);
+  s.targets.dok = bool(v["syncDok"], true);
+  s.targets.tco = bool(v["syncTco"], false);
   return s;
 };
 
