@@ -47,15 +47,27 @@ export class Mv {
     userId: string,
     page: number,
     signal?: AbortSignal,
-  ): Promise<{ count: number; ids: string[] }> {
+  ): Promise<{ count: number; ids: string[]; accolades: Map<string, number> }> {
     const url =
       `${mvBase}/api/users/v2/${encodeURIComponent(userId)}/decks/` +
       `?page=${page}&page_size=${mvPageSize}&search=&ordering=-date`;
     const r = obj(await call(this.f, url, this.init(token, signal)));
-    const ids = arr(r["data"])
-      .map((d) => str(obj(d)["id"]))
-      .filter((id) => id !== "");
-    return { count: typeof r["count"] === "number" ? r["count"] : 0, ids };
+    const ids: string[] = [];
+    const accolades = new Map<string, number>();
+    for (const d of arr(r["data"])) {
+      const o = obj(d);
+      const id = str(o["id"]);
+      if (id === "") {
+        continue;
+      }
+      ids.push(id);
+      // Each deck links its accolades by link IDs, so only the count is sure.
+      const n = arr(obj(o["_links"])["accolades"]).length;
+      if (n > 0) {
+        accolades.set(id, n);
+      }
+    }
+    return { count: typeof r["count"] === "number" ? r["count"] : 0, ids, accolades };
   }
 
   /** Transfers returns a page of the deck transfers of the user, newest first. */

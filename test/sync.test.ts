@@ -767,3 +767,56 @@ describe("notes", () => {
     ).toBe("old");
   });
 });
+
+describe("accolade hints", () => {
+  it("sends the accolade counts that rose to keyforge.cards", async () => {
+    const r = rig();
+    await withSettings(r, (s) => (s.targets.kfc = true));
+    await r.store.putAccount(account({ site: "mv", id: "u1" }));
+    await r.store.putAccount(account({ site: "kfc", id: "k1", token: "refresh" }));
+    let counts: Record<string, number> = { a: 1 };
+    mvDecks(
+      r.net,
+      "u1",
+      () => ["a", "b", "c"],
+      () => counts,
+    );
+    r.net.on("GET", /\/api\/decks\/transfers/, () => ({ json: { data: [] } }));
+    r.net.on("POST", "https://login.keyforge.cards/api/extension/access", () => ({
+      json: { token: "acc", expiresIn: 900, user: { id: "k1", name: "Amy" } },
+    }));
+    r.net.on("GET", "https://decks.keyforge.cards/api/amasser/settings", () => ({
+      json: { settings: null },
+    }));
+    r.net.on("PUT", "https://decks.keyforge.cards/api/amasser/settings", () => ({ json: {} }));
+    r.net.on("POST", "https://decks.keyforge.cards/api/amasser/mine", () => ({ json: {} }));
+    r.net.on("POST", "https://decks.keyforge.cards/api/amasser/accolades", () => ({
+      json: { queued: 1 },
+    }));
+    const hints = () =>
+      r.net.calls.filter((c) => c.url.endsWith("/api/amasser/accolades")).map((c) => c.body);
+
+    await run(r);
+    expect(hints()).toEqual([{ decks: [{ id: "a", accolades: 1 }] }]);
+
+    // The same count is not sent again.
+    r.net.calls = [];
+    await run(r);
+    expect(hints()).toEqual([]);
+
+    // A sync reads the first page even without new decks, so it sees the rise.
+    counts = { a: 2, c: 1 };
+    r.net.calls = [];
+    await run(r);
+    expect(hints()).toEqual([
+      {
+        decks: [
+          { id: "a", accolades: 2 },
+          { id: "c", accolades: 1 },
+        ],
+      },
+    ]);
+    const line = (await r.store.log()).find((l) => l.step === "accolades");
+    expect(line?.text).toContain("refreshes queued");
+  });
+});

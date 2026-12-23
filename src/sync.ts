@@ -29,6 +29,9 @@ import {
 const libraryKey = (t: Target, a: Account): string =>
   t === "tco" ? `library.tco.v4.${a.id}` : `library.${t}.${a.id}`;
 
+/** AccoladesKey names the accolade counts last sent to a keyforge.cards account. */
+const accoladesKey = (a: Account): string => `accolades.kfc.${a.id}`;
+
 export interface Pace {
   mvPage: number;
   mvRetry: number;
@@ -137,6 +140,8 @@ export class Engine {
   private errors: (LogFields & { text: string })[] = [];
   /** The start time of the running sync, which tags its log lines. */
   private run = 0;
+  /** The accolade counts of the Master Vault pages that the running sync read. */
+  private accolades = new Map<string, number>();
   /** The decks that the running sync added, by site. */
   private added: Partial<Record<Site, number>> = {};
 
@@ -239,6 +244,7 @@ export class Engine {
     const { store, now } = this.d;
     this.errors = [];
     this.added = {};
+    this.accolades = new Map();
     this.run = now();
     this.say(`sync start: ${reason}${only === "" ? "" : ` (${only})`}`, { step: "start" });
     this.d.notify(
@@ -407,7 +413,8 @@ export class Engine {
     const known = new Set(await store.mvDecks(a.id));
     const first = known.size === 0;
     for (let page = 1; ; page++) {
-      const { ids } = await this.mvPage(a, page, signal);
+      const { ids, accolades } = await this.mvPage(a, page, signal);
+      this.keepAccolades(accolades);
       const fresh = ids.filter((id) => !known.has(id));
       await store.addMvDecks(a.id, fresh);
       for (const id of fresh) {
@@ -433,6 +440,7 @@ export class Engine {
     for (let page = 1; ; page++) {
       const r = await this.mvPage(a, page, signal);
       ids.push(...r.ids);
+      this.keepAccolades(r.accolades);
       await this.progress(`${siteNames.mv} ${a.username}: check page ${page}`);
       if (r.ids.length < mvPageSize) {
         break;
@@ -708,6 +716,46 @@ export class Engine {
       await kfc.unmine(a.token, batch, signal);
       await store.unmarkDone("kfc", a.id, batch);
     }
+    await this.accoladeHints(a, want, signal);
+  }
+
+  private keepAccolades(counts: Map<string, number>): void {
+    for (const [id, n] of counts) {
+      this.accolades.set(id, n);
+    }
+  }
+
+  /**
+   * AccoladeHints sends keyforge.cards the accolade counts of the wanted
+   * decks that rose since the last send. The site checks each deck itself.
+   */
+  private async accoladeHints(a: Account, want: string[], signal: AbortSignal): Promise<void> {
+    const { store, kfc } = this.d;
+    const key = accoladesKey(a);
+    const sent = (await store.meta<Record<string, number>>(key)) ?? {};
+    const hints = want
+      .map((id) => ({ id, accolades: this.accolades.get(id) ?? 0 }))
+      .filter((h) => h.accolades > (sent[h.id] ?? 0));
+    if (hints.length === 0) {
+      return;
+    }
+    let queued = 0;
+    for (let i = 0; i < hints.length; i += 100) {
+      const batch = hints.slice(i, i + 100);
+      queued += await kfc.accolades(a.token, batch, signal);
+      for (const h of batch) {
+        sent[h.id] = h.accolades;
+      }
+      await store.setMeta(key, sent);
+    }
+    this.say(
+      `${siteNames.kfc} ${a.username}: ${hints.length} accolade hints, ${queued} refreshes queued`,
+      {
+        site: "kfc",
+        account: a.username,
+        step: "accolades",
+      },
+    );
   }
 
   /**

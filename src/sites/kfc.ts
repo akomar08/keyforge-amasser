@@ -140,6 +140,19 @@ export class Kfc {
     await this.api(refresh, "POST", "/api/amasser/unmine", signal, { ids });
   }
 
+  /**
+   * Accolades sends the accolade counts that Master Vault showed. The site
+   * only uses them to queue a refresh, and returns the number it queued.
+   */
+  async accolades(
+    refresh: string,
+    decks: { id: string; accolades: number }[],
+    signal?: AbortSignal,
+  ): Promise<number> {
+    const r = obj(await this.api(refresh, "POST", "/api/amasser/accolades", signal, { decks }));
+    return typeof r["queued"] === "number" ? r["queued"] : 0;
+  }
+
   /** Notes returns the decks of the user with a note or a tag. */
   async notes(refresh: string, signal?: AbortSignal): Promise<KfcDeck[]> {
     const r = obj(await this.api(refresh, "GET", "/api/amasser/notes", signal));

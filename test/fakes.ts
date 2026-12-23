@@ -149,14 +149,26 @@ export const rig = (): Rig => {
 };
 
 /** MvDecks answers the Master Vault deck pages from a newest-first list of deck IDs. */
-export const mvDecks = (net: FakeFetch, user: string, ids: () => string[]): void => {
+/** MvDecks serves the deck list of a user, with the accolade links of each deck. */
+export const mvDecks = (
+  net: FakeFetch,
+  user: string,
+  ids: () => string[],
+  accolades: () => Record<string, number> = () => ({}),
+): void => {
   net.on("GET", new RegExp(`/api/users/v2/${user}/decks/`), (c) => {
     const page = Number(new URL(c.url).searchParams.get("page"));
     const all = ids();
+    const counts = accolades();
     return {
       json: {
         count: all.length,
-        data: all.slice((page - 1) * 25, page * 25).map((id) => ({ id })),
+        data: all.slice((page - 1) * 25, page * 25).map((id) => ({
+          id,
+          _links: {
+            accolades: Array.from({ length: counts[id] ?? 0 }, (_, i) => `link-${i}`),
+          },
+        })),
       },
     };
   });
